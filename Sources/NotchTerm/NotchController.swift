@@ -38,6 +38,14 @@ final class NotchRootView: NSView {
     private var backdrop: NSView?
     private var currentMaterial = ""
 
+    /// Clic non gestito da altre viste (sfondo dell'header): true se l'ha usato il controller.
+    var onBackgroundMouseDown: ((NSEvent) -> Bool)?
+
+    override func mouseDown(with event: NSEvent) {
+        if onBackgroundMouseDown?(event) == true { return }
+        super.mouseDown(with: event)
+    }
+
     /// File rilasciati sul pannello: URL e punto (coordinate della vista).
     var onDropFiles: (([URL], NSPoint) -> Bool)? {
         didSet { onDropFiles == nil ? unregisterDraggedTypes() : registerForDraggedTypes([.fileURL]) }
@@ -153,6 +161,11 @@ final class NotchController: NSObject {
     private let newTabButton = NSButton()
     /// Pulsante dell'assistente nell'header, accanto al "+".
     private let aiButton = NSButton()
+    /// Stacca il pannello (finestra libera) o lo riaggancia in alto.
+    private let detachButton = NSButton()
+    /// true mentre il controller sposta il pannello da sé (non è l'utente a trascinarlo).
+    private var layingOut = false
+    private var pendingPositionSave: DispatchWorkItem?
     let mediaView = HeaderMediaView()
     private var mediaTrack: NowPlayingTrack?
     private var mediaArtwork: NSImage?
@@ -167,6 +180,14 @@ final class NotchController: NSObject {
     private var fontDelta: CGFloat = 0
     private var terminalFrame = NSRect(x: 0, y: 0, width: 500, height: 250)
     private var headerHeight: CGFloat = 32
+
+    /// Ridimensionamento a mano: bordo inferiore e angoli in basso.
+    private let resizeHandles = [ResizeHandleView(edge: .bottom), ResizeHandleView(edge: .bottomLeft),
+                                 ResizeHandleView(edge: .bottomRight)]
+    /// Misura del corpo durante un trascinamento (prevale sul config finché non si salva).
+    private var liveSize: CGSize?
+    private var bodySize = CGSize(width: 600, height: 300)
+    private var resizeStart = CGSize.zero
 
     var onOpenConfig: (() -> Void)?
     /// Chiamato appena prima di aprire il pannello.
@@ -235,6 +256,15 @@ final class NotchController: NSObject {
         aiButton.target = self
         aiButton.action = #selector(aiButtonAction)
         root.addSubview(aiButton)
+
+        detachButton.isBordered = false
+        detachButton.imagePosition = .imageOnly
+        detachButton.target = self
+        detachButton.action = #selector(detachAction)
+        root.addSubview(detachButton)
+        root.onBackgroundMouseDown = { [weak self] event in self?.headerMouseDown(event) ?? false }
+        NotificationCenter.default.addObserver(self, selector: #selector(panelMoved),
+                                               name: NSWindow.didMoveNotification, object: panel)
         root.addSubview(mediaView)
         aiOverlay.isHidden = true
         aiOverlay.onClose = { [weak self] in self?.closeAI() }
@@ -249,6 +279,13 @@ final class NotchController: NSObject {
             self?.onOpenAISettings?()
         }
         root.addSubview(aiOverlay)
+        for h in resizeHandles {
+            h.onBegin = { [weak self] in self.map { $0.resizeStart = $0.bodySize } }
+            h.onDrag = { [weak self] delta in self?.resizeLive(by: delta) }
+            h.onEnd = { [weak self] in self?.saveSize() }
+            h.onReset = { [weak self] in self?.resetSize() }
+            root.addSubview(h)
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
                                                name: NSWindow.didResignKeyNotification, object: panel)
@@ -289,6 +326,8 @@ final class NotchController: NSObject {
                         border: CGFloat(surface.borderOpacity))
         newTabButton.contentTintColor = foreground.withAlphaComponent(0.6)
         aiButton.contentTintColor = NSColor(srgbRed: 0.75, green: 0.6, blue: 1, alpha: 0.95)
+        detachButton.contentTintColor = foreground.withAlphaComponent(0.6)
+        refreshDetachButton()
         aiButton.toolTip = "\(AIProvider.named(config.ai.provider).askLabel) (⌘J)"
         aiOverlay.applyTheme(foreground: foreground, background: bg)
         refreshMedia()
@@ -421,6 +460,15 @@ final class NotchController: NSObject {
                 aiOverlay.input.sendAction(aiOverlay.input.action, to: aiOverlay.input.target)
             }
         case "close": closeAI()
+        case "resize":
+            // "dw,dh": simula un trascinamento dell'angolo e il rilascio.
+            let parts = text.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 2 else { return }
+            resizeStart = bodySize
+            resizeLive(by: CGSize(width: parts[0], height: parts[1]))
+            saveSize()
+        case "reset-size": resetSize()
+        case "detach": toggleDetached()
         default: break
         }
     }
@@ -780,6 +828,7 @@ final class NotchController: NSObject {
         tabBar.isHidden = !config.showHeader
         newTabButton.isHidden = !config.showHeader
         aiButton.isHidden = !config.showHeader || !config.ai.enabled
+        detachButton.isHidden = !config.showHeader
         scheduleSave()
     }
 
@@ -787,7 +836,8 @@ final class NotchController: NSObject {
 
     private func targetScreen() -> NSScreen { NotchMetrics.targetScreen(config) }
 
-    private var ear: CGFloat { CGFloat(max(0, config.earRadius)) }
+    /// Raccordi in alto: solo quando il pannello è agganciato al bordo dello schermo.
+    private var ear: CGFloat { config.detached ? 0 : CGFloat(max(0, config.earRadius)) }
 
     private func layoutForCurrentScreen() {
         let screen = targetScreen()
@@ -796,20 +846,31 @@ final class NotchController: NSObject {
 
         func resolve(_ v: Double, _ total: CGFloat) -> CGFloat { v <= 1 ? CGFloat(v) * total : CGFloat(v) }
         // Sotto la barra dei menu il pannello parte dal suo bordo inferiore.
-        let below = config.belowMenuBar
+        let detached = config.detached
+        let below = config.belowMenuBar && !detached
+        // Header senza notch da evitare: sotto la barra dei menu o con la finestra staccata.
+        let flat = below || detached
         let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
-        let bodyW = min(sf.width - 2 * ear, max(metrics.width + 120, resolve(config.width, sf.width)))
-        let bodyH = min(sf.height - topInset, max(metrics.height + 80, resolve(config.height, sf.height)))
+        let wantedW = liveSize?.width ?? resolve(config.width, sf.width)
+        let wantedH = liveSize?.height ?? resolve(config.height, sf.height)
+        let bodyW = min(sf.width - 2 * ear, max(metrics.width + 120, wantedW))
+        let bodyH = min(sf.height - topInset, max(metrics.height + 80, wantedH))
+        bodySize = CGSize(width: bodyW, height: bodyH)
         let w = bodyW + 2 * ear
 
-        panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - bodyH, width: w, height: bodyH), display: false)
+        var frame = NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - bodyH, width: w, height: bodyH)
+        if detached { frame = detachedFrame(size: frame.size, screen: screen) }
+        layingOut = true
+        panel.isMovable = detached
+        panel.setFrame(frame, display: false)
+        layingOut = false
         root.frame = NSRect(x: 0, y: 0, width: w, height: bodyH)
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
 
         let pad = CGFloat(max(0, config.padding))
         // Dal notch l'header è alto quanto il notch; sotto la barra dei menu basta una riga.
-        let headerH = below ? 30 : metrics.height
+        let headerH = flat ? 30 : metrics.height
         headerHeight = headerH
         terminalFrame = NSRect(x: ear + pad, y: pad * 0.75,
                                width: bodyW - 2 * pad,
@@ -825,8 +886,10 @@ final class NotchController: NSObject {
         layoutAI()
         newTabButton.frame = NSRect(x: rightEdge - 20, y: bodyH - headerH + (headerH - 20) / 2, width: 20, height: 20)
         aiButton.frame = NSRect(x: newTabButton.frame.minX - 26, y: newTabButton.frame.minY, width: 20, height: 20)
-        let mediaRight = (aiButton.isHidden ? newTabButton.frame.minX : aiButton.frame.minX) - 10
-        if below {
+        let afterAI = aiButton.isHidden ? newTabButton.frame.minX : aiButton.frame.minX
+        detachButton.frame = NSRect(x: afterAI - 26, y: newTabButton.frame.minY, width: 20, height: 20)
+        let mediaRight = (detachButton.isHidden ? afterAI : detachButton.frame.minX) - 10
+        if flat {
             // Niente notch da evitare: schede a sinistra, mini-player a destra.
             let showsMedia = mediaTrack != nil && config.media.enabled && config.media.showInHeader
             let mediaW: CGFloat = showsMedia ? min(280, (mediaRight - leftEdge) * 0.4) : 0
@@ -837,18 +900,141 @@ final class NotchController: NSObject {
             mediaView.frame = NSRect(x: notchRight, y: bodyH - headerH,
                                      width: max(0, mediaRight - notchRight), height: headerH)
         }
+        // Maniglie: una striscia lungo il bordo inferiore e un quadrato per angolo.
+        let corner: CGFloat = 18
+        let cr = max(corner, min(CGFloat(config.cornerRadius), 40))
+        resizeHandles[0].frame = NSRect(x: ear + cr, y: 0, width: max(0, bodyW - 2 * cr), height: 6)
+        resizeHandles[1].frame = NSRect(x: ear, y: 0, width: corner, height: corner)
+        resizeHandles[2].frame = NSRect(x: w - ear - corner, y: 0, width: corner, height: corner)
+        for h in resizeHandles { panel.invalidateCursorRects(for: h) }
         refreshTabBar()
         refreshMedia()
     }
 
+    // MARK: - Finestra staccata
+
+    /// Cornice della finestra staccata: posizione salvata, tenuta dentro uno schermo visibile.
+    private func detachedFrame(size: NSSize, screen fallback: NSScreen) -> NSRect {
+        var cx = fallback.frame.midX
+        var top = fallback.visibleFrame.maxY - 40
+        if let p = config.detachedPosition, p.count == 2 {
+            cx = CGFloat(p[0])
+            top = CGFloat(p[1])
+        }
+        let point = NSPoint(x: cx, y: top - 1)
+        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? fallback
+        let vf = screen.visibleFrame
+        let w = min(size.width, vf.width), h = min(size.height, vf.height)
+        cx = min(max(cx, vf.minX + w / 2), vf.maxX - w / 2)
+        top = min(max(top, vf.minY + h), vf.maxY)
+        return NSRect(x: cx - w / 2, y: top - h, width: w, height: h)
+    }
+
+    @objc private func detachAction() { toggleDetached() }
+
+    /// Stacca il pannello in una finestra libera, o lo riaggancia in alto.
+    func toggleDetached() {
+        let now = !config.detached
+        config.detached = now
+        var set: [String: Any] = ["detached": now]
+        if now, config.detachedPosition == nil {
+            // Prima volta: la finestra compare poco sotto dove si trova adesso.
+            let f = panel.frame
+            let pos = [Double(f.midX), Double(f.maxY - 60)]
+            config.detachedPosition = pos
+            set["detachedPosition"] = pos
+        }
+        ConfigStore.update(set: set, remove: [])
+        refreshDetachButton()
+        if let m = clickMonitor, now { NSEvent.removeMonitor(m); clickMonitor = nil }
+        if isOpen {
+            layoutForCurrentScreen()
+            setPath(expandedPath())
+            if !now, config.hideOnFocusLoss, clickMonitor == nil {
+                clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                    self?.close()
+                }
+            }
+        } else {
+            open()
+        }
+    }
+
+    private func refreshDetachButton() {
+        let detached = config.detached
+        detachButton.image = NSImage(systemSymbolName: detached ? "pin" : "macwindow.badge.plus",
+                                     accessibilityDescription: detached ? "Riaggancia" : "Stacca")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        detachButton.toolTip = detached ? "Riaggancia in alto" : "Stacca in una finestra libera"
+    }
+
+    /// Clic sullo sfondo dell'header: con la finestra staccata la si trascina.
+    private func headerMouseDown(_ event: NSEvent) -> Bool {
+        let p = root.convert(event.locationInWindow, from: nil)
+        guard config.detached, p.y >= root.bounds.height - headerHeight else { return false }
+        panel.performDrag(with: event)
+        return true
+    }
+
+    /// L'utente ha spostato la finestra staccata: se ne ricorda la posizione.
+    @objc private func panelMoved() {
+        guard config.detached, !layingOut, isOpen else { return }
+        let f = panel.frame
+        let pos = [Double(f.midX).rounded(), Double(f.maxY).rounded()]
+        guard pos != config.detachedPosition else { return }
+        config.detachedPosition = pos
+        pendingPositionSave?.cancel()
+        let item = DispatchWorkItem { ConfigStore.update(set: ["detachedPosition": pos], remove: []) }
+        pendingPositionSave = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    // MARK: - Ridimensionamento
+
+    private func resizeLive(by delta: CGSize) {
+        liveSize = CGSize(width: resizeStart.width + delta.width, height: resizeStart.height + delta.height)
+        layoutForCurrentScreen()
+        setPath(expandedPath())
+    }
+
+    /// Salva la nuova misura in config.json, come frazione dello schermo.
+    private func saveSize() {
+        guard liveSize != nil else { return }
+        let sf = targetScreen().frame
+        let wf = (Double(bodySize.width / sf.width) * 1000).rounded() / 1000
+        let hf = (Double(bodySize.height / sf.height) * 1000).rounded() / 1000
+        config.width = wf
+        config.height = hf
+        liveSize = nil
+        layoutForCurrentScreen()
+        setPath(expandedPath())
+        ConfigStore.update(set: ["width": wf, "height": hf], remove: [])
+    }
+
+    /// Doppio clic su una maniglia: misura predefinita.
+    private func resetSize() {
+        liveSize = nil
+        config.width = Config().width
+        config.height = Config().height
+        layoutForCurrentScreen()
+        setPath(expandedPath())
+        ConfigStore.update(set: [:], remove: ["width", "height"])
+    }
+
     private func expandedPath() -> CGPath {
         let b = root.bounds
+        if config.detached { return NotchShape.roundedRect(b, radius: CGFloat(config.cornerRadius)) }
         return NotchShape.path(body: CGRect(x: ear, y: 0, width: b.width - 2 * ear, height: b.height),
                                ear: ear, radius: CGFloat(config.cornerRadius))
     }
 
     private func collapsedPath() -> CGPath {
         let b = root.bounds
+        if config.detached {
+            // Finestra staccata: si apre crescendo leggermente dal centro in alto.
+            let small = CGRect(x: b.width * 0.06, y: b.height * 0.12, width: b.width * 0.88, height: b.height * 0.88)
+            return NotchShape.roundedRect(small, radius: CGFloat(config.cornerRadius))
+        }
         if config.belowMenuBar {
             // Il pannello si srotola dalla barra dei menu: si parte da una striscia sottile.
             let strip = CGRect(x: ear, y: b.height - 2, width: b.width - 2 * ear, height: 2)
@@ -863,7 +1049,7 @@ final class NotchController: NSObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, mediaView] }
+    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView] }
 
     // MARK: - Musica
 
@@ -912,7 +1098,7 @@ final class NotchController: NSObject {
             for v in fadingViews { v.animator().alphaValue = 1 }
         }
 
-        if config.hideOnFocusLoss, clickMonitor == nil {
+        if config.hideOnFocusLoss, !config.detached, clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 self?.close()
             }
@@ -953,7 +1139,8 @@ final class NotchController: NSObject {
     }
 
     @objc private func panelResignedKey() {
-        if config.hideOnFocusLoss { close() }
+        // La finestra staccata resta aperta come una finestra normale.
+        if config.hideOnFocusLoss && !config.detached { close() }
     }
 
     @objc private func screensChanged() {

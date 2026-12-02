@@ -206,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.target = self
         menu.addItem(toggle)
         add(menu, "Nuova scheda", #selector(newTab), "")
+        add(menu, cfg.detached ? "Riaggancia in alto" : "Stacca in una finestra libera", #selector(toggleDetached), "")
         let hk = NSMenuItem(title: "Scorciatoia: \(HotKey.display(cfg.hotkey))", action: nil, keyEquivalent: "")
         hk.isEnabled = false
         menu.addItem(hk)
@@ -242,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleTerminal() {
         // Il menu si chiude prima: altrimenti il click verrebbe visto come "focus perso".
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.controller.toggle() }
+    }
+
+    @objc private func toggleDetached() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.controller.toggleDetached() }
     }
 
     @objc private func newTab() {

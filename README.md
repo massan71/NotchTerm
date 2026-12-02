@@ -53,6 +53,21 @@ o con `notchZone` nel config. Sugli schermi senza notch la zona è al centro del
 **⌘clic** su un link o un percorso nel terminale lo apre (browser, Finder o l'app predefinita); con
 l'integrazione con la shell i percorsi relativi partono dalla cartella della shell.
 
+## Dimensioni
+
+Trascina il **bordo inferiore** del pannello per cambiarne l'altezza, o un **angolo in basso** per cambiare
+anche la larghezza (il pannello resta centrato e si allarga da entrambi i lati). La misura viene salvata in
+`config.json` (`width` e `height`, come frazione dello schermo). **Doppio clic** sul bordo o su un angolo
+torna alla misura predefinita. Si regola anche da Impostazioni → Aspetto → Forma e dimensioni.
+
+## Finestra staccata
+
+Il pulsante <kbd>⧉</kbd> nell'header (a sinistra di ✦), o la voce **Stacca in una finestra libera** nel menu
+della barra, trasforma il pannello in una finestra libera con gli angoli arrotondati: la sposti trascinando lo
+sfondo dell'header, la ridimensioni dai bordi in basso e resta aperta anche quando clicchi altrove (la
+scorciatoia la mostra e la nasconde come prima). Posizione e misura vengono ricordate (`detached`,
+`detachedPosition` in `config.json`). Il pulsante 📌 la riaggancia in alto.
+
 ## Impostazioni
 
 Menu nella barra → **Impostazioni…** (o ⌘, dentro il terminale). Sezioni: Generale (scorciatoia
@@ -171,6 +186,7 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `padding` | `14` | Margine attorno al testo |
 | `animation` | `{"style": "spring", "duration": 0.42, "damping": 0.82}` | `spring`, `ease`, `none`; `damping` più basso = più rimbalzo |
 | `hideOnFocusLoss` | `true` | Si chiude quando clicchi altrove |
+| `detached` | `false` | Pannello staccato in una finestra libera (vedi sopra) |
 | `position` | `"notch"` | `"notch"`: il pannello esce dal notch, sopra la barra dei menu; `"menubar"`: appare sotto la barra dei menu, che resta visibile |
 | `screen` | `"notch"` | `notch`, `main`, `mouse` |
 | `shell`, `shellArgs` | `$SHELL`, `["-l"]` | Shell da avviare |

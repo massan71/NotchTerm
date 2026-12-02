@@ -399,16 +399,23 @@ private struct AppearanceTab: View {
                     Text("Sottolineato lampeggiante").tag("underline-blink")
                 }
             }
-            Section("Forma e dimensioni") {
+            Section {
                 Picker("Posizione", selection: $model.config.position) {
                     Text("Esce dal notch").tag("notch")
                     Text("Sotto la barra dei menu").tag("menubar")
                 }
+                .disabled(model.config.detached)
+                Toggle("Finestra staccata (si sposta trascinando l'header)", isOn: $model.config.detached)
                 LabeledSlider(title: "Larghezza", value: model.fractionBinding(\.width, total: screen.width), range: 0.25...1, format: percent)
                 LabeledSlider(title: "Altezza", value: model.fractionBinding(\.height, total: screen.height), range: 0.2...1, format: percent)
                 LabeledSlider(title: "Angoli in basso", value: $model.config.cornerRadius, range: 0...48, format: points)
                 LabeledSlider(title: "Raccordi in alto", value: $model.config.earRadius, range: 0...24, format: points)
                 LabeledSlider(title: "Margine interno", value: $model.config.padding, range: 0...40, format: points)
+            } header: {
+                Text("Forma e dimensioni")
+            } footer: {
+                Text("Puoi anche trascinare il bordo inferiore o un angolo in basso del pannello; doppio clic per la misura predefinita.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

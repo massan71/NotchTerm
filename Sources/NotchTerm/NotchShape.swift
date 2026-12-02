@@ -32,6 +32,16 @@ enum NotchShape {
     }
 }
 
+extension NotchShape {
+    /// Rettangolo con tutti gli angoli arrotondati (pannello staccato). Il raggio si limita
+    /// sempre sotto metà del lato più corto, così il path ha la stessa struttura a ogni misura
+    /// e l'animazione può interpolarlo.
+    static func roundedRect(_ rect: CGRect, radius: CGFloat) -> CGPath {
+        let r = max(0.5, min(radius, min(rect.width, rect.height) / 2 - 0.5))
+        return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+    }
+}
+
 /// Dati del notch per uno schermo. Sugli schermi senza notch ne simula uno.
 struct NotchMetrics {
     var width: CGFloat
