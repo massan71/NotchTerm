@@ -405,7 +405,7 @@ private struct AppearanceTab: View {
                     Text("Sotto la barra dei menu").tag("menubar")
                 }
                 .disabled(model.config.detached)
-                Toggle("Finestra staccata (si sposta trascinando l'header)", isOn: $model.config.detached)
+                Toggle("Finestra macOS staccata (con barra del titolo)", isOn: $model.config.detached)
                 LabeledSlider(title: "Larghezza", value: model.fractionBinding(\.width, total: screen.width), range: 0.25...1, format: percent)
                 LabeledSlider(title: "Altezza", value: model.fractionBinding(\.height, total: screen.height), range: 0.2...1, format: percent)
                 LabeledSlider(title: "Angoli in basso", value: $model.config.cornerRadius, range: 0...48, format: points)

@@ -155,7 +155,15 @@ final class NotchRootView: NSView {
 @MainActor
 final class NotchController: NSObject {
     private(set) var config: Config
-    private let panel: NotchPanel
+    /// Pannello agganciato in alto (dal notch o sotto la barra dei menu).
+    private let notchPanel: NotchPanel
+    /// Finestra macOS standard per la modalità staccata.
+    private let terminalWindow = TerminalWindow()
+    /// La finestra che ospita il terminale adesso.
+    private var panel: NSWindow { config.detached ? terminalWindow : notchPanel }
+    private var rootInWindow = false
+    /// La finestra staccata ha già una posizione (salvata o iniziale).
+    private var windowPlaced = false
     private let root: NotchRootView
     private let tabBar = TabBarView()
     private let newTabButton = NSButton()
@@ -163,9 +171,6 @@ final class NotchController: NSObject {
     private let aiButton = NSButton()
     /// Stacca il pannello (finestra libera) o lo riaggancia in alto.
     private let detachButton = NSButton()
-    /// true mentre il controller sposta il pannello da sé (non è l'utente a trascinarlo).
-    private var layingOut = false
-    private var pendingPositionSave: DispatchWorkItem?
     let mediaView = HeaderMediaView()
     private var mediaTrack: NowPlayingTrack?
     private var mediaArtwork: NSImage?
@@ -217,23 +222,33 @@ final class NotchController: NSObject {
 
     init(config: Config, restoring saved: SavedTabs? = nil) {
         self.config = config
-        panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
-                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        notchPanel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         root = NotchRootView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
         super.init()
 
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.isMovable = false
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-        panel.contentView = root
-        panel.keyHandler = { [weak self] in self?.handleKey($0) ?? false }
+        notchPanel.isOpaque = false
+        notchPanel.backgroundColor = .clear
+        notchPanel.hasShadow = false
+        notchPanel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        notchPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        notchPanel.isMovable = false
+        notchPanel.hidesOnDeactivate = false
+        notchPanel.becomesKeyOnlyIfNeeded = false
+        notchPanel.isReleasedWhenClosed = false
+        notchPanel.animationBehavior = .none
+        notchPanel.contentView = root
+        notchPanel.keyHandler = { [weak self] in self?.handleKey($0) ?? false }
+
+        terminalWindow.keyHandler = { [weak self] in self?.handleKey($0) ?? false }
+        terminalWindow.onCloseRequest = { [weak self] in self?.close() }
+        terminalWindow.onResize = { [weak self] in
+            guard let self, self.config.detached else { return }
+            self.layoutForCurrentScreen()
+            self.setPath(self.expandedPath())
+        }
+        rootInWindow = false
+        ensureHost()
 
         root.onDropFiles = { [weak self] urls, point in self?.dropFiles(urls, at: point) ?? false }
         tabBar.onSelect = { [weak self] in self?.selectTab($0) }
@@ -263,8 +278,6 @@ final class NotchController: NSObject {
         detachButton.action = #selector(detachAction)
         root.addSubview(detachButton)
         root.onBackgroundMouseDown = { [weak self] event in self?.headerMouseDown(event) ?? false }
-        NotificationCenter.default.addObserver(self, selector: #selector(panelMoved),
-                                               name: NSWindow.didMoveNotification, object: panel)
         root.addSubview(mediaView)
         aiOverlay.isHidden = true
         aiOverlay.onClose = { [weak self] in self?.closeAI() }
@@ -288,7 +301,7 @@ final class NotchController: NSObject {
         }
 
         NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
-                                               name: NSWindow.didResignKeyNotification, object: panel)
+                                               name: NSWindow.didResignKeyNotification, object: notchPanel)
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         applyAppearance()
@@ -304,6 +317,13 @@ final class NotchController: NSObject {
 
     func update(config new: Config) {
         let old = config
+        if old.detached != new.detached {
+            // Cambiato dalle Impostazioni o nel file: si passa all'altra finestra.
+            var c = new
+            c.detached = old.detached
+            config = c
+            switchMode(to: new.detached, save: false)
+        }
         config = new
         applyAppearance()
         layoutForCurrentScreen()
@@ -323,7 +343,8 @@ final class NotchController: NSObject {
         let surface = Surface.resolve(config)
         root.setSurface(material: surface.material,
                         tint: bg.withAlphaComponent(CGFloat(surface.opacity)),
-                        border: CGFloat(surface.borderOpacity))
+                        // La finestra macOS ha già il bordo di sistema.
+                        border: config.detached ? 0 : CGFloat(surface.borderOpacity))
         newTabButton.contentTintColor = foreground.withAlphaComponent(0.6)
         aiButton.contentTintColor = NSColor(srgbRed: 0.75, green: 0.6, blue: 1, alpha: 0.95)
         detachButton.contentTintColor = foreground.withAlphaComponent(0.6)
@@ -475,7 +496,8 @@ final class NotchController: NSObject {
 
     /// Salva un'immagine del pannello (per controllare l'aspetto senza catturare lo schermo).
     func debugSnapshot(to path: String) {
-        guard let view = panel.contentView,
+        // Con la finestra macOS si fotografa anche la cornice (semafori compresi).
+        guard let view = config.detached ? (panel.contentView?.superview ?? panel.contentView) : panel.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -825,6 +847,7 @@ final class NotchController: NSObject {
         guard !sessions.isEmpty else { return }
         let titles = sessions.count == 1 ? [current.displayTitle] : sessions.map(\.shortTitle)
         tabBar.update(titles: titles, selected: selectedIndex, tint: foreground)
+        terminalWindow.title = current.displayTitle   // Mission Control, menu Finestra
         tabBar.isHidden = !config.showHeader
         newTabButton.isHidden = !config.showHeader
         aiButton.isHidden = !config.showHeader || !config.ai.enabled
@@ -845,32 +868,41 @@ final class NotchController: NSObject {
         let sf = screen.frame
 
         func resolve(_ v: Double, _ total: CGFloat) -> CGFloat { v <= 1 ? CGFloat(v) * total : CGFloat(v) }
-        // Sotto la barra dei menu il pannello parte dal suo bordo inferiore.
+        ensureHost()
         let detached = config.detached
         let below = config.belowMenuBar && !detached
-        // Header senza notch da evitare: sotto la barra dei menu o con la finestra staccata.
+        // Header senza notch da evitare: sotto la barra dei menu o nella finestra staccata.
         let flat = below || detached
-        let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
-        let wantedW = liveSize?.width ?? resolve(config.width, sf.width)
-        let wantedH = liveSize?.height ?? resolve(config.height, sf.height)
-        let bodyW = min(sf.width - 2 * ear, max(metrics.width + 120, wantedW))
-        let bodyH = min(sf.height - topInset, max(metrics.height + 80, wantedH))
+        let bodyW: CGFloat, bodyH: CGFloat, w: CGFloat
+        if detached {
+            // Finestra macOS: misura e posizione le decide l'utente (e le ricorda il sistema).
+            if !windowPlaced {
+                windowPlaced = true
+                let def = NSSize(width: max(480, resolve(config.width, sf.width)),
+                                 height: max(240, resolve(config.height, sf.height)) + 28)
+                terminalWindow.placeIfNeeded(defaultSize: def, on: screen)
+            }
+            let size = root.bounds.size
+            bodyW = size.width; bodyH = size.height; w = size.width
+        } else {
+            // Sotto la barra dei menu il pannello parte dal suo bordo inferiore.
+            let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
+            let wantedW = liveSize?.width ?? resolve(config.width, sf.width)
+            let wantedH = liveSize?.height ?? resolve(config.height, sf.height)
+            bodyW = min(sf.width - 2 * ear, max(metrics.width + 120, wantedW))
+            bodyH = min(sf.height - topInset, max(metrics.height + 80, wantedH))
+            w = bodyW + 2 * ear
+            notchPanel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - bodyH, width: w, height: bodyH),
+                                display: false)
+            root.frame = NSRect(x: 0, y: 0, width: w, height: bodyH)
+        }
         bodySize = CGSize(width: bodyW, height: bodyH)
-        let w = bodyW + 2 * ear
-
-        var frame = NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - bodyH, width: w, height: bodyH)
-        if detached { frame = detachedFrame(size: frame.size, screen: screen) }
-        layingOut = true
-        panel.isMovable = detached
-        panel.setFrame(frame, display: false)
-        layingOut = false
-        root.frame = NSRect(x: 0, y: 0, width: w, height: bodyH)
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
 
         let pad = CGFloat(max(0, config.padding))
         // Dal notch l'header è alto quanto il notch; sotto la barra dei menu basta una riga.
-        let headerH = flat ? 30 : metrics.height
+        let headerH = detached ? terminalWindow.titlebarHeight : flat ? 30 : metrics.height
         headerHeight = headerH
         terminalFrame = NSRect(x: ear + pad, y: pad * 0.75,
                                width: bodyW - 2 * pad,
@@ -878,7 +910,9 @@ final class NotchController: NSObject {
         for s in sessions { s.view.frame = terminalFrame }
 
         // Header: schede a sinistra del notch; a destra il mini-player e, in fondo, il "+".
-        let leftEdge = ear + pad
+        // Nella finestra staccata le schede partono dopo i semafori.
+        let fullScreen = terminalWindow.styleMask.contains(.fullScreen)
+        let leftEdge = detached && !fullScreen ? terminalWindow.trafficLightsMaxX + 14 : ear + pad
         let notchLeft = w / 2 - metrics.width / 2 - 10
         let notchRight = w / 2 + metrics.width / 2 + 12
         let rightEdge = w - ear - pad
@@ -906,58 +940,55 @@ final class NotchController: NSObject {
         resizeHandles[0].frame = NSRect(x: ear + cr, y: 0, width: max(0, bodyW - 2 * cr), height: 6)
         resizeHandles[1].frame = NSRect(x: ear, y: 0, width: corner, height: corner)
         resizeHandles[2].frame = NSRect(x: w - ear - corner, y: 0, width: corner, height: corner)
-        for h in resizeHandles { panel.invalidateCursorRects(for: h) }
+        for h in resizeHandles {
+            h.isHidden = detached   // la finestra si ridimensiona dai suoi bordi
+            panel.invalidateCursorRects(for: h)
+        }
         refreshTabBar()
         refreshMedia()
     }
 
     // MARK: - Finestra staccata
 
-    /// Cornice della finestra staccata: posizione salvata, tenuta dentro uno schermo visibile.
-    private func detachedFrame(size: NSSize, screen fallback: NSScreen) -> NSRect {
-        var cx = fallback.frame.midX
-        var top = fallback.visibleFrame.maxY - 40
-        if let p = config.detachedPosition, p.count == 2 {
-            cx = CGFloat(p[0])
-            top = CGFloat(p[1])
+    /// Sposta la vista del terminale nella finestra giusta per la modalità attuale.
+    private func ensureHost() {
+        let want = config.detached
+        guard want != rootInWindow || (want ? terminalWindow.contentView !== root : notchPanel.contentView !== root) else { return }
+        rootInWindow = want
+        if want {
+            notchPanel.orderOut(nil)
+            notchPanel.contentView = NSView()
+            terminalWindow.contentView = root
+            root.autoresizingMask = [.width, .height]
+        } else {
+            terminalWindow.orderOut(nil)
+            terminalWindow.contentView = NSView()
+            root.autoresizingMask = []
+            notchPanel.contentView = root
         }
-        let point = NSPoint(x: cx, y: top - 1)
-        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? fallback
-        let vf = screen.visibleFrame
-        let w = min(size.width, vf.width), h = min(size.height, vf.height)
-        cx = min(max(cx, vf.minX + w / 2), vf.maxX - w / 2)
-        top = min(max(top, vf.minY + h), vf.maxY)
-        return NSRect(x: cx - w / 2, y: top - h, width: w, height: h)
     }
 
     @objc private func detachAction() { toggleDetached() }
 
-    /// Stacca il pannello in una finestra libera, o lo riaggancia in alto.
+    /// Stacca il terminale in una finestra macOS, o lo riaggancia in alto.
     func toggleDetached() {
-        let now = !config.detached
-        config.detached = now
-        var set: [String: Any] = ["detached": now]
-        if now, config.detachedPosition == nil {
-            // Prima volta: la finestra compare poco sotto dove si trova adesso.
-            let f = panel.frame
-            let pos = [Double(f.midX), Double(f.maxY - 60)]
-            config.detachedPosition = pos
-            set["detachedPosition"] = pos
+        switchMode(to: !config.detached, save: true)
+    }
+
+    private func switchMode(to detached: Bool, save: Bool) {
+        let wasOpen = isOpen
+        if wasOpen {
+            // Si nasconde subito la finestra attuale; si riapre nell'altra.
+            panel.orderOut(nil)
+            isOpen = false
+            if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         }
-        ConfigStore.update(set: set, remove: [])
+        config.detached = detached
+        if save { ConfigStore.update(set: ["detached": detached], remove: ["detachedPosition"]) }
+        ensureHost()
+        applyAppearance()
         refreshDetachButton()
-        if let m = clickMonitor, now { NSEvent.removeMonitor(m); clickMonitor = nil }
-        if isOpen {
-            layoutForCurrentScreen()
-            setPath(expandedPath())
-            if !now, config.hideOnFocusLoss, clickMonitor == nil {
-                clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                    self?.close()
-                }
-            }
-        } else {
-            open()
-        }
+        if wasOpen || save { open() } else { onDidClose?() }
     }
 
     private func refreshDetachButton() {
@@ -965,28 +996,20 @@ final class NotchController: NSObject {
         detachButton.image = NSImage(systemSymbolName: detached ? "pin" : "macwindow.badge.plus",
                                      accessibilityDescription: detached ? "Riaggancia" : "Stacca")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        detachButton.toolTip = detached ? "Riaggancia in alto" : "Stacca in una finestra libera"
+        detachButton.toolTip = detached ? "Riaggancia in alto" : "Stacca in una finestra macOS"
     }
 
     /// Clic sullo sfondo dell'header: con la finestra staccata la si trascina.
     private func headerMouseDown(_ event: NSEvent) -> Bool {
         let p = root.convert(event.locationInWindow, from: nil)
         guard config.detached, p.y >= root.bounds.height - headerHeight else { return false }
-        panel.performDrag(with: event)
+        // Come la barra del titolo di una finestra: si trascina, doppio clic ingrandisce.
+        if event.clickCount == 2 {
+            terminalWindow.performZoom(nil)
+        } else {
+            terminalWindow.performDrag(with: event)
+        }
         return true
-    }
-
-    /// L'utente ha spostato la finestra staccata: se ne ricorda la posizione.
-    @objc private func panelMoved() {
-        guard config.detached, !layingOut, isOpen else { return }
-        let f = panel.frame
-        let pos = [Double(f.midX).rounded(), Double(f.maxY).rounded()]
-        guard pos != config.detachedPosition else { return }
-        config.detachedPosition = pos
-        pendingPositionSave?.cancel()
-        let item = DispatchWorkItem { ConfigStore.update(set: ["detachedPosition": pos], remove: []) }
-        pendingPositionSave = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
     }
 
     // MARK: - Ridimensionamento
@@ -1023,18 +1046,15 @@ final class NotchController: NSObject {
 
     private func expandedPath() -> CGPath {
         let b = root.bounds
-        if config.detached { return NotchShape.roundedRect(b, radius: CGFloat(config.cornerRadius)) }
+        // Finestra macOS: forma, angoli e bordo li dà il sistema.
+        if config.detached { return CGPath(rect: b, transform: nil) }
         return NotchShape.path(body: CGRect(x: ear, y: 0, width: b.width - 2 * ear, height: b.height),
                                ear: ear, radius: CGFloat(config.cornerRadius))
     }
 
     private func collapsedPath() -> CGPath {
         let b = root.bounds
-        if config.detached {
-            // Finestra staccata: si apre crescendo leggermente dal centro in alto.
-            let small = CGRect(x: b.width * 0.06, y: b.height * 0.12, width: b.width * 0.88, height: b.height * 0.88)
-            return NotchShape.roundedRect(small, radius: CGFloat(config.cornerRadius))
-        }
+        if config.detached { return CGPath(rect: b, transform: nil) }
         if config.belowMenuBar {
             // Il pannello si srotola dalla barra dei menu: si parte da una striscia sottile.
             let strip = CGRect(x: ear, y: b.height - 2, width: b.width - 2 * ear, height: 2)
@@ -1047,7 +1067,15 @@ final class NotchController: NSObject {
 
     // MARK: - Apri / chiudi
 
-    func toggle() { isOpen ? close() : open() }
+    func toggle() {
+        // Finestra staccata aperta ma coperta da altre: la scorciatoia la porta davanti.
+        if config.detached, isOpen, !terminalWindow.isKeyWindow || terminalWindow.isMiniaturized {
+            isOpen = false
+            open()
+            return
+        }
+        isOpen ? close() : open()
+    }
 
     private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView] }
 
@@ -1078,6 +1106,19 @@ final class NotchController: NSObject {
         guard !isOpen else { return }
         onWillOpen?()
         isOpen = true
+        if config.detached {
+            // Finestra macOS: si mostra come una finestra normale (con l'animazione di sistema).
+            layoutForCurrentScreen()
+            setPath(expandedPath())
+            for v in fadingViews { v.alphaValue = 1 }
+            if terminalWindow.isMiniaturized { terminalWindow.deminiaturize(nil) }
+            NSApp.activate(ignoringOtherApps: true)
+            terminalWindow.makeKeyAndOrderFront(nil)
+            terminalWindow.makeFirstResponder(current.view)
+            current.refreshDirectory()
+            if current.badge != nil { current.badge = nil; refreshTabBar() }
+            return
+        }
         let reopeningMidClose = panel.isVisible
         if !reopeningMidClose { layoutForCurrentScreen() }
 
@@ -1110,6 +1151,11 @@ final class NotchController: NSObject {
         isOpen = false
         if !aiOverlay.isHidden { closeAI(refocus: false) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+        if config.detached {
+            terminalWindow.orderOut(nil)
+            onDidClose?()
+            return
+        }
 
         let from = root.maskLayer.presentation()?.path ?? expandedPath()
         NSAnimationContext.runAnimationGroup { ctx in

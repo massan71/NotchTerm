@@ -138,10 +138,9 @@ struct Config: Codable, Equatable {
     /// o "menubar" (appena sotto la barra dei menu, che resta visibile).
     var position: String = "notch"
     var belowMenuBar: Bool { position.lowercased() == "menubar" }
-    /// Pannello staccato: una finestra libera che si sposta trascinandone l'header.
+    /// Terminale staccato in una finestra macOS standard (barra del titolo con i semafori,
+    /// si sposta e ridimensiona come le altre finestre; posizione e misura le ricorda il sistema).
     var detached: Bool = false
-    /// Posizione della finestra staccata: [centro x, bordo superiore y] in coordinate dello schermo.
-    var detachedPosition: [Double]?
     /// Su quale schermo aprire: "notch" (quello col notch, se c'è), "main", "mouse".
     var screen: String = "notch"
     /// Mostra il titolo/cartella corrente accanto al notch.

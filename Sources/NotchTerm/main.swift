@@ -206,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.target = self
         menu.addItem(toggle)
         add(menu, "Nuova scheda", #selector(newTab), "")
-        add(menu, cfg.detached ? "Riaggancia in alto" : "Stacca in una finestra libera", #selector(toggleDetached), "")
+        add(menu, cfg.detached ? "Riaggancia in alto" : "Stacca in una finestra macOS", #selector(toggleDetached), "")
         let hk = NSMenuItem(title: "Scorciatoia: \(HotKey.display(cfg.hotkey))", action: nil, keyEquivalent: "")
         hk.isEnabled = false
         menu.addItem(hk)

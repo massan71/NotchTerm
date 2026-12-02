@@ -62,11 +62,13 @@ torna alla misura predefinita. Si regola anche da Impostazioni → Aspetto → F
 
 ## Finestra staccata
 
-Il pulsante <kbd>⧉</kbd> nell'header (a sinistra di ✦), o la voce **Stacca in una finestra libera** nel menu
-della barra, trasforma il pannello in una finestra libera con gli angoli arrotondati: la sposti trascinando lo
-sfondo dell'header, la ridimensioni dai bordi in basso e resta aperta anche quando clicchi altrove (la
-scorciatoia la mostra e la nasconde come prima). Posizione e misura vengono ricordate (`detached`,
-`detachedPosition` in `config.json`). Il pulsante 📌 la riaggancia in alto.
+Il pulsante nell'header (a sinistra di ✦), o la voce **Stacca in una finestra macOS** nel menu della barra,
+sposta il terminale in una **finestra macOS standard**: barra del titolo con i semafori (chiudi, riduci,
+ingrandisci), angoli e ombra di sistema, ridimensionamento dai bordi e schermo intero. Le schede stanno nella
+barra del titolo, dopo i semafori; la finestra si sposta trascinando la barra e il doppio clic la ingrandisce.
+Il pulsante rosso (o la scorciatoia) la nasconde senza chiudere le schede; cliccando su un'altra app resta
+aperta, e se è coperta la scorciatoia la porta davanti. Posizione e misura le ricorda macOS. Il pulsante 📌
+riaggancia il terminale in alto (`"detached": true/false` in `config.json`).
 
 ## Impostazioni
 
@@ -186,7 +188,7 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `padding` | `14` | Margine attorno al testo |
 | `animation` | `{"style": "spring", "duration": 0.42, "damping": 0.82}` | `spring`, `ease`, `none`; `damping` più basso = più rimbalzo |
 | `hideOnFocusLoss` | `true` | Si chiude quando clicchi altrove |
-| `detached` | `false` | Pannello staccato in una finestra libera (vedi sopra) |
+| `detached` | `false` | Terminale in una finestra macOS standard invece che agganciato in alto (vedi sopra) |
 | `position` | `"notch"` | `"notch"`: il pannello esce dal notch, sopra la barra dei menu; `"menubar"`: appare sotto la barra dei menu, che resta visibile |
 | `screen` | `"notch"` | `notch`, `main`, `mouse` |
 | `shell`, `shellArgs` | `$SHELL`, `["-l"]` | Shell da avviare |
