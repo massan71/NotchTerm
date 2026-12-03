@@ -116,13 +116,14 @@ Con altre shell basta emettere a fine comando la sequenza
 
 Quattro aiuti dentro il terminale, che partono solo quando li chiedi:
 
-- **✦ o ⌘J — chat.** Il pulsante ✦ nell'header (accanto al **+**) apre una conversazione con l'assistente in
-  fondo al terminale: chiedi quello che vuoi su comandi, errori e strumenti, e continua il discorso. Spunta
-  **Allega l'output del terminale** per includere nel messaggio le ultime righe dello schermo. I comandi
-  suggeriti compaiono in verde e **Inserisci il comando** li scrive nel prompt; **Nuova chat** ricomincia.
-  La conversazione resta finché non la azzeri o chiudi NotchTerm.
-- **⌘I — dal linguaggio naturale al comando.** In fondo al terminale si apre un riquadro: scrivi cosa vuoi
-  fare («trova i file più grandi di 100 MB», «comprimi questa cartella in un zip») e ricevi il comando con una
+- **✦ o ⌘J — chat.** Il pulsante ✦ nell'header (accanto al **+**) apre l'assistente in una **finestra a sé,
+  agganciata a destra del terminale**, alta quanto il terminale e che lo segue quando lo sposti o lo
+  ridimensioni. Chiedi quello che vuoi su comandi, errori e strumenti, e continua il discorso. Spunta
+  **Allega l'output** per includere nel messaggio le ultime righe del terminale. I comandi suggeriti compaiono
+  in verde e **Inserisci il comando** li scrive nel prompt; **Nuova chat** ricomincia. La conversazione resta
+  finché non la azzeri o chiudi NotchTerm. Se a destra non c'è spazio, la finestra resta dentro lo schermo.
+- **⌘I — dal linguaggio naturale al comando.** Nella stessa finestra a destra scrivi cosa vuoi fare
+  («trova i file più grandi di 100 MB», «comprimi questa cartella in un zip») e ricevi il comando con una
   riga di spiegazione. Invio (o **Inserisci**) lo scrive nel prompt **senza eseguirlo**: lo controlli e premi
   Invio tu. I comandi che cancellano o sovrascrivono sono segnalati con ⚠️.
 - **Spiega l'errore.** Quando un comando fallisce, l'avviso dal notch ha il pulsante **Chiedi a Claude** (o
@@ -130,7 +131,7 @@ Quattro aiuti dentro il terminale, che partono solo quando li chiedi:
   il comando che la risolve, da inserire con un clic.
 - **⌘⇧E sul testo selezionato** — un log, un errore del compilatore, un comando trovato in rete — lo spiega.
 
-Esc chiude il riquadro.
+Esc (o ⌘W nella finestra dell'assistente) la chiude; si chiude anche insieme al terminale.
 
 ### Fornitori
 
@@ -267,7 +268,7 @@ Sostituisci `toggle` con `newtab` per una nuova scheda, `settings` per le impost
 - `Sources/NotchTerm/ActivityIndicator.swift` — indicatore nel notch dei comandi in corso
 - `Sources/NotchTerm/TabStore.swift` — schede salvate e ripristinate all'avvio
 - `Sources/NotchTerm/AI.swift` — fornitori, Portachiavi, client in streaming (Claude e compatibili OpenAI), prompt
-- `Sources/NotchTerm/AIOverlay.swift` — riquadro dell'assistente nel terminale
+- `Sources/NotchTerm/AIOverlay.swift` — contenuto della finestra dell'assistente (chat, comandi, spiegazioni)
 - `Sources/NotchTerm/NotchZone.swift` — il notch a terminale chiuso: mouse, clic, file trascinati
 - `Sources/NotchTerm/NowPlaying.swift` — Spotify / Apple Music: stato, comandi, copertine
 - `Sources/NotchTerm/MediaViews.swift` — mini-player e avvisi dal notch (brano, fine comando)

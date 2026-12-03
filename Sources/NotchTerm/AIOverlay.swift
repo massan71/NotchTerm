@@ -41,7 +41,7 @@ final class AIOverlayView: NSView, NSTextFieldDelegate {
     private let copyButton = NSButton()
     private let settingsButton = NSButton()
     private let newChatButton = NSButton()
-    private let attachCheckbox = NSButton(checkboxWithTitle: "Allega l'output del terminale", target: nil, action: nil)
+    private let attachCheckbox = NSButton(checkboxWithTitle: "Allega l'output", target: nil, action: nil)
     private var chatTurns: [ChatTurn] = []
     private var chatStreaming: String?
     private var chatError: String?
@@ -58,6 +58,8 @@ final class AIOverlayView: NSView, NSTextFieldDelegate {
     private let inputH: CGFloat = 26
     private let buttonsH: CGFloat = 24
     var maxTextHeight: CGFloat = 200
+    /// In una finestra a sé il testo occupa tutto lo spazio libero (non solo quello che serve).
+    var fillsHeight = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -455,7 +457,8 @@ final class AIOverlayView: NSView, NSTextFieldDelegate {
             input.frame = NSRect(x: pad, y: y, width: w - 2 * pad, height: inputH)
             y += inputH
         }
-        let t = min(maxTextHeight, textHeight)
+        let fixedBelow: CGFloat = 8 + (showsButtons ? 8 + buttonsH : 0) + pad
+        let t = fillsHeight ? max(0, bounds.height - y - fixedBelow) : min(maxTextHeight, textHeight)
         scroll.isHidden = t == 0
         if t > 0 {
             y += 8
@@ -479,7 +482,8 @@ final class AIOverlayView: NSView, NSTextFieldDelegate {
     /// Chat: conversazione, poi il campo di testo, poi la riga di pulsanti.
     private func layoutChat(from top: CGFloat, width w: CGFloat) {
         var y = top
-        let t = min(maxTextHeight, textHeight)
+        let fixedBelow: CGFloat = 8 + 8 + inputH + 8 + buttonsH + pad
+        let t = fillsHeight ? max(0, bounds.height - y - fixedBelow) : min(maxTextHeight, textHeight)
         scroll.isHidden = t == 0
         if t > 0 {
             y += 8

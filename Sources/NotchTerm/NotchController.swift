@@ -209,8 +209,13 @@ final class NotchController: NSObject {
     var onOpenAISettings: (() -> Void)?
     private var pendingSave: DispatchWorkItem?
 
-    /// Assistente AI in fondo al terminale.
-    private let aiOverlay = AIOverlayView(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
+    /// Assistente AI, in una finestra a sé agganciata a destra del terminale.
+    private let aiOverlay = AIOverlayView(frame: NSRect(x: 0, y: 0, width: 380, height: 400))
+    private let aiWindow = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 400),
+                                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private var aiShown = false
+    private static let aiWidth: CGFloat = 380
+    private static let aiGap: CGFloat = 8
     private var aiTask: Task<Void, Never>?
     /// Cresce a ogni richiesta: gli aggiornamenti di richieste superate si scartano.
     private var aiRequestID = 0
@@ -279,7 +284,7 @@ final class NotchController: NSObject {
         root.addSubview(detachButton)
         root.onBackgroundMouseDown = { [weak self] event in self?.headerMouseDown(event) ?? false }
         root.addSubview(mediaView)
-        aiOverlay.isHidden = true
+        setUpAIWindow()
         aiOverlay.onClose = { [weak self] in self?.closeAI() }
         aiOverlay.onResize = { [weak self] in self?.layoutAI() }
         aiOverlay.onInsert = { [weak self] cmd in self?.insertCommand(cmd) }
@@ -291,7 +296,6 @@ final class NotchController: NSObject {
             self?.close()
             self?.onOpenAISettings?()
         }
-        root.addSubview(aiOverlay)
         for h in resizeHandles {
             h.onBegin = { [weak self] in self.map { $0.resizeStart = $0.bodySize } }
             h.onDrag = { [weak self] delta in self?.resizeLive(by: delta) }
@@ -414,7 +418,7 @@ final class NotchController: NSObject {
         s.onCommandFinished = { [weak self] in self?.commandFinished($0, $1) }
         s.onActivityChange = { [weak self] _ in self?.onActivityChange?() }
         // Il terminale va sotto al riquadro dell'assistente.
-        root.addSubview(s.view, positioned: .below, relativeTo: aiOverlay)
+        root.addSubview(s.view, positioned: .below, relativeTo: resizeHandles[0])
         root.bringBorderToFront()
         let insertAt = sessions.isEmpty ? 0 : selectedIndex + 1
         sessions.insert(s, at: insertAt)
@@ -496,6 +500,13 @@ final class NotchController: NSObject {
 
     /// Salva un'immagine del pannello (per controllare l'aspetto senza catturare lo schermo).
     func debugSnapshot(to path: String) {
+        if path.contains("-ai") {
+            guard let view = aiWindow.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            return
+        }
         // Con la finestra macOS si fotografa anche la cornice (semafori compresi).
         guard let view = config.detached ? (panel.contentView?.superview ?? panel.contentView) : panel.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -556,17 +567,56 @@ final class NotchController: NSObject {
         return true
     }
 
-    private func showAI() {
-        aiOverlay.isHidden = false
-        layoutAI()
+    private func setUpAIWindow() {
+        aiWindow.isOpaque = false
+        aiWindow.backgroundColor = .clear
+        aiWindow.hasShadow = true
+        aiWindow.hidesOnDeactivate = false
+        aiWindow.isReleasedWhenClosed = false
+        aiWindow.animationBehavior = .none
+        aiWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.aiWidth, height: 400))
+        aiOverlay.frame = container.bounds
+        aiOverlay.autoresizingMask = [.width, .height]
+        aiOverlay.fillsHeight = true
+        container.addSubview(aiOverlay)
+        aiWindow.contentView = container
+        aiWindow.keyHandler = { [weak self] in self?.handleAIKey($0) ?? false }
+        NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
+                                               name: NSWindow.didResignKeyNotification, object: aiWindow)
     }
 
+    /// Mostra la finestra dell'assistente accanto al terminale.
+    private func showAI() {
+        let wasShown = aiShown
+        aiShown = true
+        aiWindow.level = panel.level
+        layoutAI()
+        if !wasShown {
+            // Finestra "figlia": segue il terminale quando lo si sposta.
+            panel.addChildWindow(aiWindow, ordered: .above)
+            aiWindow.alphaValue = 0
+            aiWindow.orderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = config.animation.style == "none" ? 0 : 0.18
+                aiWindow.animator().alphaValue = 1
+            }
+        }
+    }
+
+    /// Posizione: subito a destra del terminale, stessa altezza. Se a destra non c'è
+    /// spazio la finestra resta dentro lo schermo, sovrapposta al bordo del terminale.
     func layoutAI() {
-        guard !aiOverlay.isHidden else { return }
-        let w = terminalFrame.width
-        aiOverlay.maxTextHeight = max(60, terminalFrame.height * 0.5)
-        let h = min(terminalFrame.height, aiOverlay.preferredHeight(width: w))
-        aiOverlay.frame = NSRect(x: terminalFrame.minX, y: terminalFrame.minY, width: w, height: h)
+        guard aiShown else { return }
+        let host = panel.frame
+        let inset = config.detached ? 0 : ear   // il pannello agganciato ha le "orecchie" ai lati
+        let screen = panel.screen ?? targetScreen()
+        let vf = screen.visibleFrame
+        let top = min(host.maxY, vf.maxY)
+        let bottom = max(host.minY, vf.minY)
+        var x = host.maxX - inset + Self.aiGap
+        x = min(x, screen.frame.maxX - Self.aiWidth - 4)
+        aiWindow.setFrame(NSRect(x: x, y: bottom, width: Self.aiWidth, height: max(200, top - bottom)), display: true)
         aiOverlay.needsLayout = true
     }
 
@@ -574,15 +624,53 @@ final class NotchController: NSObject {
         aiTask?.cancel()
         aiTask = nil
         aiRequestID += 1
-        aiOverlay.isHidden = true
-        if refocus, isOpen { panel.makeFirstResponder(current.view) }
+        guard aiShown else { return }
+        aiShown = false
+        panel.removeChildWindow(aiWindow)
+        aiWindow.orderOut(nil)
+        if refocus, isOpen {
+            panel.makeKey()
+            panel.makeFirstResponder(current.view)
+        }
+    }
+
+    /// Porta la tastiera nel campo di testo dell'assistente.
+    private func focusAIInput() {
+        aiWindow.makeKey()
+        aiWindow.makeFirstResponder(aiOverlay.input)
+    }
+
+    /// Tasti nella finestra dell'assistente: le sue scorciatoie e le modifiche del testo
+    /// (l'app non ha un menu Modifica, quindi ⌘C/⌘V/… si inoltrano a mano al campo).
+    private func handleAIKey(_ e: NSEvent) -> Bool {
+        let mods = e.modifierFlags.intersection([.command, .control, .option, .shift])
+        let code = Int(e.keyCode)
+        if code == kVK_Escape, mods.isEmpty { closeAI(); return true }
+        if code == kVK_ANSI_J, mods == [.command] {
+            if aiOverlay.mode == .chat { closeAI() } else { chatAI() }
+            return true
+        }
+        if code == kVK_ANSI_I, mods == [.command] { askAI(); return true }
+        if code == kVK_ANSI_E, mods == [.command, .shift] { explainAI(); return true }
+        if code == kVK_ANSI_W, mods == [.command] { closeAI(); return true }
+        let edits: [Int: String] = [kVK_ANSI_C: "copy:", kVK_ANSI_V: "paste:", kVK_ANSI_X: "cut:",
+                                    kVK_ANSI_A: "selectAll:", kVK_ANSI_Z: "undo:"]
+        if mods == [.command], let sel = edits[code] {
+            NSApp.sendAction(Selector(sel), to: nil, from: nil)
+            return true
+        }
+        if code == kVK_ANSI_Z, mods == [.command, .shift] {
+            NSApp.sendAction(Selector("redo:"), to: nil, from: nil)
+            return true
+        }
+        return false
     }
 
     // MARK: Chat
 
     @objc private func aiButtonAction() {
         // Secondo clic: chiude la chat.
-        if !aiOverlay.isHidden, aiOverlay.mode == .chat { closeAI(); return }
+        if aiShown, aiOverlay.mode == .chat { closeAI(); return }
         chatAI()
     }
 
@@ -594,7 +682,7 @@ final class NotchController: NSObject {
         aiOverlay.showChat(title: AIProvider.named(config.ai.provider).isClaude ? "Chat con Claude" : "Chat con l'AI",
                            turns: chatTurns)
         showAI()
-        if checkAI() { panel.makeFirstResponder(aiOverlay.input) }
+        if checkAI() { focusAIInput() }
     }
 
     private func newChat() {
@@ -603,7 +691,7 @@ final class NotchController: NSObject {
         chatHistory = []
         chatTurns = []
         aiOverlay.setChat(turns: [], streaming: nil)
-        panel.makeFirstResponder(aiOverlay.input)
+        focusAIInput()
     }
 
     private func sendChat(_ text: String, attachOutput: Bool) {
@@ -640,7 +728,7 @@ final class NotchController: NSObject {
         aiTask?.cancel()
         aiOverlay.showAsk(title: "\(AIProvider.named(config.ai.provider).askLabel) un comando")
         showAI()
-        if checkAI() { panel.makeFirstResponder(aiOverlay.input) }
+        if checkAI() { focusAIInput() }
     }
 
     private func runCommandRequest(_ text: String) {
@@ -977,6 +1065,7 @@ final class NotchController: NSObject {
 
     private func switchMode(to detached: Bool, save: Bool) {
         let wasOpen = isOpen
+        closeAI(refocus: false)   // è figlia della finestra che sta per sparire
         if wasOpen {
             // Si nasconde subito la finestra attuale; si riapre nell'altra.
             panel.orderOut(nil)
@@ -1149,7 +1238,7 @@ final class NotchController: NSObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
-        if !aiOverlay.isHidden { closeAI(refocus: false) }
+        if aiShown { closeAI(refocus: false) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         if config.detached {
             terminalWindow.orderOut(nil)
@@ -1186,7 +1275,14 @@ final class NotchController: NSObject {
 
     @objc private func panelResignedKey() {
         // La finestra staccata resta aperta come una finestra normale.
-        if config.hideOnFocusLoss && !config.detached { close() }
+        guard config.hideOnFocusLoss && !config.detached, isOpen else { return }
+        // Passare dal terminale alla finestra dell'assistente (o viceversa) non è "andare altrove".
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isOpen else { return }
+            let key = NSApp.keyWindow
+            if key === self.notchPanel || key === self.aiWindow { return }
+            self.close()
+        }
     }
 
     @objc private func screensChanged() {
@@ -1212,7 +1308,7 @@ final class NotchController: NSObject {
         let code = Int(e.keyCode)
 
         // Esc chiude l'assistente (se è aperto); altrimenti arriva al terminale.
-        if code == kVK_Escape, mods.isEmpty, !aiOverlay.isHidden { closeAI(); return true }
+        if code == kVK_Escape, mods.isEmpty, aiShown { closeAI(); return true }
         // ⌘I: comando dal linguaggio naturale. ⌘⇧E: spiega selezione o ultimo errore.
         if code == kVK_ANSI_I, mods == [.command] { askAI(); return true }
         if code == kVK_ANSI_J, mods == [.command] { chatAI(); return true }
