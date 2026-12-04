@@ -112,6 +112,21 @@ Con altre shell basta emettere a fine comando la sequenza
 `ESC ] 7501 ; id=notchterm : state=done|error : title=<comando in base64> : msg=<"codice durata" in base64> BEL`
 (e `state=working` all'inizio).
 
+## Parametri vitali
+
+In fondo al terminale una barra sottile mostra **CPU**, **memoria** in uso e **temperatura** della CPU, con
+l'icona e il valore che diventa arancione o rosso quando sale troppo. Si possono aggiungere **batteria**,
+**rete** (↓ ↑ al secondo), **disco libero** e **carico medio**, togliere le voci che non servono o nascondere
+la barra: Impostazioni → Generale → Parametri vitali, o in `config.json`:
+
+```json
+"statusBar": { "enabled": true, "items": ["cpu", "ram", "temp", "battery"], "interval": 2 }
+```
+
+L'ordine di `items` è quello in cui compaiono; passando il mouse sulla barra si vedono i dettagli. I valori
+si leggono solo mentre il terminale è aperto. La temperatura è la media dei sensori dei core su Apple Silicon;
+dove non è leggibile compare lo stato termico di macOS, quando non è normale.
+
 ## Assistente AI
 
 Quattro aiuti dentro il terminale, che partono solo quando li chiedi:
@@ -204,6 +219,7 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `notchZone` | `{"hoverToOpen": true, "hoverDelay": 0.3, "clickToOpen": true, "dropFiles": true}` | Il notch a terminale chiuso |
 | `commandNotify` | `{"enabled": true, "minDuration": 10, "notifyOnSuccess": true, "liveIndicator": true, "liveIndicatorDelay": 3, "ignore": ["vim", "less", "ssh", …]}` | Indicatore dei comandi in corso e avviso a fine comando |
 | `ai` | `{"enabled": true, "provider": "claude", "model": "", "baseURL": "", "contextLines": 60}` | Assistente AI (`model`/`baseURL` vuoti = predefiniti del fornitore) |
+| `statusBar` | `{"enabled": true, "items": ["cpu", "ram", "temp"], "interval": 2}` | Barra dei parametri vitali (voci: cpu, ram, temp, battery, net, disk, load) |
 | `shellIntegration` | `true` | Integrazione zsh, bash e fish (serve a indicatore, avviso e cartella corrente) |
 | `restoreTabs` | `true` | All'avvio riapre le schede nelle loro cartelle |
 | `fallbackNotchWidth` | `190` | Larghezza del notch simulato sugli schermi senza notch |
@@ -266,6 +282,7 @@ Sostituisci `toggle` con `newtab` per una nuova scheda, `settings` per le impost
 - `Sources/NotchTerm/Themes.swift` — temi inclusi e materiale di sfondo
 - `Sources/NotchTerm/ShellIntegration.swift` — hook zsh, bash e fish: inizio/fine comando e cartella corrente
 - `Sources/NotchTerm/ActivityIndicator.swift` — indicatore nel notch dei comandi in corso
+- `Sources/NotchTerm/SystemStats.swift`, `StatusBar.swift` — parametri vitali e barra in fondo al terminale
 - `Sources/NotchTerm/TabStore.swift` — schede salvate e ripristinate all'avvio
 - `Sources/NotchTerm/AI.swift` — fornitori, Portachiavi, client in streaming (Claude e compatibili OpenAI), prompt
 - `Sources/NotchTerm/AIOverlay.swift` — contenuto della finestra dell'assistente (chat, comandi, spiegazioni)

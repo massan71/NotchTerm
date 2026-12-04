@@ -186,6 +186,12 @@ final class NotchController: NSObject {
     private var terminalFrame = NSRect(x: 0, y: 0, width: 500, height: 250)
     private var headerHeight: CGFloat = 32
 
+    /// Parametri vitali in fondo al terminale (letti solo mentre il terminale è aperto).
+    private let statusBar = StatusBarView(frame: .zero)
+    private let systemStats = SystemStats()
+    private var statsTimer: Timer?
+    private static let statusBarHeight: CGFloat = 16
+
     /// Ridimensionamento a mano: bordo inferiore e angoli in basso.
     private let resizeHandles = [ResizeHandleView(edge: .bottom), ResizeHandleView(edge: .bottomLeft),
                                  ResizeHandleView(edge: .bottomRight)]
@@ -284,6 +290,7 @@ final class NotchController: NSObject {
         root.addSubview(detachButton)
         root.onBackgroundMouseDown = { [weak self] event in self?.headerMouseDown(event) ?? false }
         root.addSubview(mediaView)
+        root.addSubview(statusBar)
         setUpAIWindow()
         aiOverlay.onClose = { [weak self] in self?.closeAI() }
         aiOverlay.onResize = { [weak self] in self?.layoutAI() }
@@ -332,6 +339,7 @@ final class NotchController: NSObject {
         applyAppearance()
         layoutForCurrentScreen()
         if isOpen { setPath(expandedPath()) }
+        if old.statusBar != new.statusBar, isOpen { startStats() }
         if old.shell != new.shell || old.shellArgs != new.shellArgs || old.env != new.env {
             restartShell()
         }
@@ -992,9 +1000,15 @@ final class NotchController: NSObject {
         // Dal notch l'header è alto quanto il notch; sotto la barra dei menu basta una riga.
         let headerH = detached ? terminalWindow.titlebarHeight : flat ? 30 : metrics.height
         headerHeight = headerH
-        terminalFrame = NSRect(x: ear + pad, y: pad * 0.75,
+        // Con la barra dei parametri vitali il terminale parte un po' più in alto.
+        let showStatus = config.statusBar.enabled && !config.statusBar.items.isEmpty
+        let statusY = max(5, pad * 0.4)
+        let bottom = showStatus ? statusY + Self.statusBarHeight + 3 : pad * 0.75
+        terminalFrame = NSRect(x: ear + pad, y: bottom,
                                width: bodyW - 2 * pad,
-                               height: bodyH - headerH - pad * 0.75 - 6)
+                               height: bodyH - headerH - bottom - 6)
+        statusBar.isHidden = !showStatus
+        statusBar.frame = NSRect(x: ear + pad, y: statusY, width: bodyW - 2 * pad, height: Self.statusBarHeight)
         for s in sessions { s.view.frame = terminalFrame }
 
         // Header: schede a sinistra del notch; a destra il mini-player e, in fondo, il "+".
@@ -1101,6 +1115,36 @@ final class NotchController: NSObject {
         return true
     }
 
+    // MARK: - Parametri vitali
+
+    private func startStats() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+        guard config.statusBar.enabled, !config.statusBar.items.isEmpty else { return }
+        refreshStats()
+        // CPU e rete servono due letture: la seconda arriva poco dopo, non al primo intervallo.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.refreshStats()
+        }
+        let t = Timer(timeInterval: max(1, config.statusBar.interval), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshStats() }
+        }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        statsTimer = t
+    }
+
+    private func stopStats() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+    }
+
+    private func refreshStats() {
+        let items = config.statusBar.items
+        statusBar.update(systemStats.sample(Set(items)), items: items, tint: foreground)
+    }
+
     // MARK: - Ridimensionamento
 
     private func resizeLive(by delta: CGSize) {
@@ -1166,7 +1210,7 @@ final class NotchController: NSObject {
         isOpen ? close() : open()
     }
 
-    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView] }
+    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView, statusBar] }
 
     // MARK: - Musica
 
@@ -1195,6 +1239,7 @@ final class NotchController: NSObject {
         guard !isOpen else { return }
         onWillOpen?()
         isOpen = true
+        startStats()
         if config.detached {
             // Finestra macOS: si mostra come una finestra normale (con l'animazione di sistema).
             layoutForCurrentScreen()
@@ -1238,6 +1283,7 @@ final class NotchController: NSObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        stopStats()
         if aiShown { closeAI(refocus: false) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         if config.detached {

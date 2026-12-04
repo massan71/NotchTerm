@@ -58,6 +58,15 @@ struct Config: Codable, Equatable {
                                 "top", "htop", "btop", "ssh", "mosh", "tmux", "screen", "watch", "claude"]
     }
 
+    /// Barra dei parametri vitali in fondo al terminale.
+    struct StatusBar: Codable, Equatable {
+        var enabled: Bool = true
+        /// Voci, nell'ordine in cui compaiono: "cpu", "ram", "temp", "battery", "net", "disk", "load".
+        var items: [String] = ["cpu", "ram", "temp"]
+        /// Secondi tra un aggiornamento e l'altro.
+        var interval: Double = 2
+    }
+
     /// Assistente AI: comandi dal linguaggio naturale, spiegazione di errori e selezione.
     /// La chiave API non sta qui ma nel Portachiavi di macOS.
     struct AI: Codable, Equatable {
@@ -126,6 +135,7 @@ struct Config: Codable, Equatable {
     var media: Media = Media()
     var commandNotify: CommandNotify = CommandNotify()
     var ai: AI = AI()
+    var statusBar: StatusBar = StatusBar()
     var notchZone: NotchZone = NotchZone()
     /// Integrazione con zsh, bash e fish: serve all'avviso a fine comando,
     /// all'indicatore nel notch e alla cartella corrente delle schede.

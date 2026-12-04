@@ -218,6 +218,20 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    // MARK: Barra dei parametri vitali
+
+    /// Una voce della barra accesa o spenta; le voci restano nell'ordine del catalogo.
+    func statusItemBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { self.config.statusBar.items.contains(id) }, set: { on in
+            var items = self.config.statusBar.items.filter { $0 != id }
+            if on { items.append(id) }
+            let order = StatusBarView.catalog.map(\.id)
+            self.config.statusBar.items = items.sorted {
+                (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99)
+            }
+        })
+    }
+
     // MARK: Binding di comodo per i valori opzionali (default dal tema)
 
     var surface: Surface { Surface.resolve(config) }
@@ -333,6 +347,22 @@ private struct GeneralTab: View {
                 Text("Notch")
             } footer: {
                 Text("Trascinando file sul notch il terminale si apre: rilasciali sul testo per incollare i percorsi, oppure sulle schede per aprire una nuova scheda in quella cartella.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Mostra la barra in fondo al terminale", isOn: $model.config.statusBar.enabled)
+                ForEach(StatusBarView.catalog, id: \.id) { item in
+                    Toggle(item.name, isOn: model.statusItemBinding(item.id))
+                        .disabled(!model.config.statusBar.enabled)
+                }
+                Stepper(value: $model.config.statusBar.interval, in: 1...10, step: 1) {
+                    Text("Aggiorna ogni \(Int(model.config.statusBar.interval)) s")
+                }
+                .disabled(!model.config.statusBar.enabled)
+            } header: {
+                Text("Parametri vitali")
+            } footer: {
+                Text("I valori si leggono solo mentre il terminale è aperto. La temperatura è quella media dei core (Apple Silicon); dove i sensori non sono leggibili compare lo stato termico di macOS quando non è normale.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Comportamento") {
