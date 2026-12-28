@@ -262,6 +262,22 @@ final class PeekController {
         present(duration: ok ? 5 : 8)
     }
 
+    /// Avviso generico (es. Claude Code): simbolo, titolo, dettaglio.
+    func show(symbol: String, color: NSColor, title: String, detail: String, duration: Double, onClick: @escaping () -> Void) {
+        mode = .command
+        onContentClick = onClick
+        buttons.isHidden = true
+        askButton.isHidden = true
+        onAsk = nil
+        art.setSymbol(symbol, color: color)
+        titleLabel.stringValue = title
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .white
+        artistLabel.stringValue = detail
+        artistLabel.textColor = NSColor.white.withAlphaComponent(0.7)
+        present(duration: duration)
+    }
+
     private func present(duration: Double) {
         scheduleHide(after: duration)
         guard !isShowing else { layoutLabels(); return }

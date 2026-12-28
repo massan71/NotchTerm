@@ -42,8 +42,63 @@ final class SpinnerView: NSView {
     func stop() { ring.removeAnimation(forKey: "spin") }
 }
 
+/// Cosa mostra l'indicatore: il comando (o Claude Code) in corso in una scheda.
+struct Activity {
+    enum Kind { case command, agentWorking, agentWaiting }
+
+    var command: String
+    var since: Date
+    var tab: String?
+    /// Quanti comandi girano in tutto.
+    var count: Int
+    var kind = Kind.command
+}
+
+/// Barra di progresso sottile.
+final class ProgressBarView: NSView {
+    private let fill = CALayer()
+    private(set) var fraction: CGFloat = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        layer?.addSublayer(fill)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// `animated`: la barra scorre fino al nuovo valore invece di saltarci.
+    func set(_ value: Double, color: NSColor, animated: Bool) {
+        fraction = CGFloat(min(1, max(0, value)))
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(0.6)
+        fill.backgroundColor = color.cgColor
+        place()
+        CATransaction.commit()
+    }
+
+    private func place() {
+        let r = bounds.height / 2
+        layer?.cornerRadius = r
+        fill.cornerRadius = r
+        fill.frame = NSRect(x: 0, y: 0, width: fraction == 0 ? 0 : max(bounds.height, bounds.width * fraction), height: bounds.height)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        place()
+        CATransaction.commit()
+    }
+}
+
 /// Indicatore "live" nel notch quando il terminale è chiuso: il notch si allarga
 /// di poco ai lati e mostra il tempo trascorso a sinistra e un anello che gira a destra.
+/// Quando si sa a che punto è il comando, al posto dell'anello c'è la percentuale e
+/// sotto una barra di progresso.
 @MainActor
 final class ActivityIndicatorController {
     private let panel: NotchPanel
@@ -52,9 +107,17 @@ final class ActivityIndicatorController {
     private let timeLabel = NSTextField(labelWithString: "")
     private let countLabel = NSTextField(labelWithString: "")
     private let spinner = SpinnerView(frame: NSRect(x: 0, y: 0, width: 14, height: 14))
+    private let percentLabel = NSTextField(labelWithString: "")
+    private let bar = ProgressBarView(frame: .zero)
+    private let waitIcon = NSImageView()
+    private var progress: CommandProgress?
+    /// Chiede l'avanzamento del comando mostrato (una volta al secondo).
+    var progressProvider: (() -> CommandProgress?)?
+    /// Spazio in basso per la barra.
+    private let barSpace: CGFloat = 7
 
     private var metrics = NotchMetrics(width: 190, height: 32, hasHardwareNotch: false)
-    private var activity: (command: String, since: Date, tab: String?, count: Int)?
+    private var activity: Activity?
     private var suppressed = false
     private var ticker: Timer?
     private(set) var isShowing = false
@@ -87,7 +150,15 @@ final class ActivityIndicatorController {
         countLabel.textColor = NSColor.white.withAlphaComponent(0.7)
         countLabel.alignment = .left
         spinner.color = NSColor(srgbRed: 0.35, green: 0.86, blue: 0.5, alpha: 1)
-        for v in [timeLabel, countLabel, spinner] as [NSView] { content.addSubview(v) }
+        percentLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        percentLabel.alignment = .center
+        percentLabel.isHidden = true
+        bar.isHidden = true
+        waitIcon.image = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "Aspetta te")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        waitIcon.contentTintColor = Self.amber
+        waitIcon.isHidden = true
+        for v in [timeLabel, countLabel, spinner, percentLabel, bar, waitIcon] as [NSView] { content.addSubview(v) }
         content.onClick = { [weak self] in self?.onClick?() }
         root.addSubview(content)
         root.setSurface(material: "solid", tint: .black, border: 0)
@@ -95,7 +166,7 @@ final class ActivityIndicatorController {
 
     /// Nuovo stato: il comando in corso (o nil) e se qualcos'altro occupa il notch
     /// (terminale aperto, avviso di fine comando o del brano).
-    func update(activity new: (command: String, since: Date, tab: String?, count: Int)?, suppressed: Bool) {
+    func update(activity new: Activity?, suppressed: Bool) {
         activity = config.commandNotify.liveIndicator ? new : nil
         self.suppressed = suppressed
         if activity == nil {
@@ -116,8 +187,10 @@ final class ActivityIndicatorController {
             return
         }
         let elapsed = Date().timeIntervalSince(activity.since)
-        guard elapsed >= config.commandNotify.liveIndicatorDelay else { hide(immediately: false); return }
+        guard elapsed >= config.commandNotify.liveIndicatorDelay || activity.kind == .agentWaiting else { hide(immediately: false); return }
         timeLabel.stringValue = CommandResult.clock(elapsed)
+        showProgress(activity.kind == .command ? progressProvider?() : nil)
+        showKind(activity.kind)
         let count = activity.count > 1 ? "×\(activity.count)" : ""
         if count != countLabel.stringValue {
             countLabel.stringValue = count
@@ -125,8 +198,45 @@ final class ActivityIndicatorController {
         }
         var tip = activity.command
         if let tab = activity.tab { tip += "  ·  \(tab)" }
+        if progress?.source == .estimate { tip += "\nAvanzamento stimato dalle volte precedenti" }
+        if activity.count > 1 { tip += "\n\(activity.count) comandi in corso" }
         content.toolTip = tip.isEmpty ? "Comando in corso" : tip
         show()
+    }
+
+    /// Verde per i comandi, viola mentre Claude lavora, una mano ambra quando aspetta l'utente.
+    private func showKind(_ kind: Activity.Kind) {
+        let waiting = kind == .agentWaiting
+        waitIcon.isHidden = !waiting
+        if waiting { spinner.isHidden = true }
+        spinner.color = kind == .command ? NSColor(srgbRed: 0.35, green: 0.86, blue: 0.5, alpha: 1)
+                                         : NSColor(srgbRed: 0.75, green: 0.6, blue: 1, alpha: 1)
+        timeLabel.textColor = waiting ? Self.amber : NSColor.white.withAlphaComponent(0.85)
+    }
+
+    static let amber = NSColor(srgbRed: 1, green: 0.76, blue: 0.3, alpha: 1)
+
+    private func showProgress(_ new: CommandProgress?) {
+        let toggled = (progress == nil) != (new == nil)
+        progress = new
+        if let p = new {
+            let green = NSColor(srgbRed: 0.35, green: 0.86, blue: 0.5, alpha: 1)
+            let color: NSColor
+            switch p.state {
+            case .error: color = NSColor(srgbRed: 1, green: 0.42, blue: 0.4, alpha: 1)
+            case .paused: color = .systemYellow
+            // La stima è più tenue: non è un dato certo.
+            case .normal: color = p.source == .estimate ? green.withAlphaComponent(0.55) : green
+            }
+            percentLabel.stringValue = p.label
+            percentLabel.textColor = color.withAlphaComponent(max(0.75, color.alphaComponent))
+            bar.set(p.fraction, color: color, animated: !toggled)
+        }
+        percentLabel.isHidden = new == nil
+        bar.isHidden = new == nil
+        spinner.isHidden = new != nil
+        countLabel.isHidden = new != nil
+        if toggled { refreshLayout() }
     }
 
     private func show() {
@@ -184,7 +294,8 @@ final class ActivityIndicatorController {
         let below = config.belowMenuBar
         let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
         let bodyW = (below ? 0 : metrics.width) + 2 * side
-        let h = below ? 26 : metrics.height
+        let extra = progress == nil ? 0 : barSpace
+        let h = (below ? 26 : metrics.height) + (below ? max(0, extra - 2) : extra)
         let w = bodyW + 2 * ear
         panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - h, width: w, height: h), display: false)
         root.frame = NSRect(x: 0, y: 0, width: w, height: h)
@@ -193,8 +304,12 @@ final class ActivityIndicatorController {
         content.frame = root.bounds
         // Il contenuto sta nelle due "ali" accanto al notch, centrato in verticale.
         let leftWing = NSRect(x: ear + 4, y: 0, width: side - 8, height: h)
+        // Con la barra il testo sale di quanto lei occupa.
         let timeH: CGFloat = 15
-        timeLabel.frame = NSRect(x: leftWing.minX - 4, y: (h - timeH) / 2, width: leftWing.width + 8, height: timeH)
+        let textY = extra + (h - extra - timeH) / 2
+        timeLabel.frame = NSRect(x: leftWing.minX - 4, y: textY, width: leftWing.width + 8, height: timeH)
+        percentLabel.frame = NSRect(x: w - ear - side, y: textY, width: side, height: timeH)
+        bar.frame = NSRect(x: ear + 12, y: 5, width: w - 2 * (ear + 12), height: 3)
         layoutRightWing()
     }
 
@@ -206,9 +321,11 @@ final class ActivityIndicatorController {
         if countLabel.stringValue.isEmpty {
             spinner.frame = NSRect(x: wing.midX - sp / 2, y: (h - sp) / 2, width: sp, height: sp)
             countLabel.frame = .zero
+            waitIcon.frame = spinner.frame.insetBy(dx: -2, dy: -2)
         } else {
             spinner.frame = NSRect(x: wing.minX + 2, y: (h - sp) / 2, width: sp, height: sp)
             countLabel.frame = NSRect(x: spinner.frame.maxX + 2, y: (h - 12) / 2, width: wing.maxX - spinner.frame.maxX - 2, height: 12)
+            waitIcon.frame = spinner.frame.insetBy(dx: -2, dy: -2)
         }
     }
 

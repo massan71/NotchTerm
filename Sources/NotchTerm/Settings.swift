@@ -68,7 +68,11 @@ final class SettingsModel: ObservableObject {
 
     func selectTheme(_ name: String) {
         var c = config
-        c.theme = name
+        if c.autoTheme.enabled {
+            if Themes.systemIsDark { c.autoTheme.dark = name } else { c.autoTheme.light = name }
+        } else {
+            c.theme = name
+        }
         c.material = nil
         c.opacity = nil
         c.borderOpacity = nil
@@ -77,7 +81,9 @@ final class SettingsModel: ObservableObject {
     }
 
     func resetToDefaults() {
-        config = Config()
+        var c = Config()
+        c.snippets = config.snippets   // i comandi salvati non sono un'impostazione da azzerare
+        config = c
     }
 
     func setLaunchAtLogin(_ on: Bool) {
@@ -301,6 +307,7 @@ struct SettingsView: View {
             AnimationTab(model: model).tabItem { Label("Animazione", systemImage: "wand.and.rays") }.tag("animation")
             MusicTab(model: model).tabItem { Label("Musica", systemImage: "music.note") }.tag("music")
             ShellTab(model: model).tabItem { Label("Shell", systemImage: "terminal") }.tag("shell")
+            LinksTab(model: model).tabItem { Label("Collegamenti", systemImage: "link") }.tag("links")
             AITab(model: model).tabItem { Label("AI", systemImage: "sparkles") }.tag("ai")
         }
         .padding(.top, 8)
@@ -392,11 +399,20 @@ private struct AppearanceTab: View {
             Section("Tema") {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
                     ForEach(Themes.names, id: \.self) { name in
-                        ThemeSwatch(name: name, selected: model.config.theme.lowercased() == name)
+                        ThemeSwatch(name: name, selected: Themes.activeName(model.config) == name)
                             .onTapGesture { model.selectTheme(name) }
                     }
                 }
                 .padding(.vertical, 4)
+                Toggle("Segui l'aspetto chiaro o scuro di macOS", isOn: $model.config.autoTheme.enabled)
+                if model.config.autoTheme.enabled {
+                    Picker("Di giorno", selection: $model.config.autoTheme.light) {
+                        ForEach(Themes.names, id: \.self) { Text($0).tag($0) }
+                    }
+                    Picker("Di sera", selection: $model.config.autoTheme.dark) {
+                        ForEach(Themes.names, id: \.self) { Text($0).tag($0) }
+                    }
+                }
             }
             Section("Sfondo") {
                 Picker("Materiale", selection: model.materialBinding) {
@@ -539,6 +555,8 @@ private struct ShellTab: View {
                 Toggle("Avvisa anche quando va a buon fine", isOn: $model.config.commandNotify.notifyOnSuccess)
                     .disabled(!model.config.commandNotify.enabled)
                 Toggle("Mostra nel notch i comandi in corso", isOn: $model.config.commandNotify.liveIndicator)
+                Toggle("Con la barra di progresso, quando si può", isOn: $model.config.commandNotify.progressBar)
+                    .disabled(!model.config.commandNotify.liveIndicator)
                 LabeledSlider(title: "Compare dopo", value: $model.config.commandNotify.liveIndicatorDelay, range: 0...30,
                               format: { v in CommandResult.format(v) })
                     .disabled(!model.config.commandNotify.liveIndicator)
@@ -588,6 +606,69 @@ private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 private func points(_ v: Double) -> String { "\(Int(v.rounded())) pt" }
 private func seconds(_ v: Double) -> String { String(format: "%.2f s", v) }
 private func twoDecimals(_ v: Double) -> String { String(format: "%.2f", v) }
+
+private struct LinksTab: View {
+    @ObservedObject var model: SettingsModel
+    @State private var pushStatus: String?
+
+    private var push: Config.Push { model.config.push }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Mostra nel notch cosa fa Claude Code", isOn: $model.config.claudeInNotch)
+            } header: {
+                Text("Claude Code")
+            } footer: {
+                Text("Quando lavora, quando aspetta te e quando ha finito. Vale per «claude» avviato nelle nuove schede; le tue impostazioni di Claude Code non vengono modificate.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Colora le schede collegate a un server", isOn: $model.config.sshTint)
+            } header: {
+                Text("SSH")
+            } footer: {
+                Text("I server di ~/.ssh/config sono nella palette (⌘P) e nel menu nella barra. Quelli con «prod» nel nome sono rossi; gli altri colori si scelgono con \"sshColors\" in config.json.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Avvisami sul telefono quando non sono al Mac", isOn: Binding(get: { push.enabled }, set: { on in
+                    var p = push
+                    p.enabled = on
+                    if on, p.topic.isEmpty { p.topic = Push.newTopic() }
+                    model.config.push = p
+                }))
+                if push.enabled {
+                    TextField("Argomento", text: $model.config.push.topic)
+                    TextField("Server", text: $model.config.push.server)
+                    Stepper(value: $model.config.push.awayMinutes, in: 1...60, step: 1) {
+                        Text("Dopo \(Int(push.awayMinutes)) min senza usare il Mac")
+                    }
+                    Toggle("Includi il testo dei comandi e delle risposte", isOn: $model.config.push.details)
+                    HStack {
+                        Button("Copia l'argomento") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(push.topic, forType: .string)
+                        }
+                        Button("Manda una prova") {
+                            pushStatus = "Invio…"
+                            Push.send(push, title: "NotchTerm", message: "Gli avvisi arrivano.", failed: false) { problem in
+                                pushStatus = problem ?? "Inviato: controlla il telefono."
+                            }
+                        }
+                        if let pushStatus { Text(pushStatus).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            } header: {
+                Text("Telefono")
+            } footer: {
+                Text("Usa ntfy: installa l'app gratuita «ntfy» sul telefono e iscriviti all'argomento qui sopra. Gli avvisi passano da ntfy.sh e chi conosce l'argomento può leggerli: il nome è casuale, non condividerlo. Senza l'opzione qui sopra il testo dei comandi non viene inviato.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
 
 private struct AITab: View {
     @ObservedObject var model: SettingsModel

@@ -85,9 +85,11 @@ enum FileFinder {
 final class FilePickerView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     var onPick: ((String) -> Void)?
     var onClose: (() -> Void)?
+    /// Anteprima del file scelto (spazio con il campo vuoto, o ⌘Y).
+    var onPreview: ((String) -> Void)?
 
     private let pathLabel = NSTextField(labelWithString: "")
-    private let hint = NSTextField(labelWithString: "→ entra   ← su   ⏎ inserisci   esc chiudi")
+    private let hint = NSTextField(labelWithString: "spazio anteprima  → entra  ← su  ⏎ inserisci")
     let input = NSTextField()
     private let scroll = NSScrollView()
     private let table = NSTableView()
@@ -193,12 +195,14 @@ final class FilePickerView: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
 
     private func full(_ e: FileFinder.Entry) -> String { (directory == "/" ? "/" : directory + "/") + e.path }
 
+    func previewSelected() { if let e = selected { onPreview?(full(e)) } }
+
     @objc private func pick() { if let e = selected { onPick?(full(e)) } }
 
     override func layout() {
         super.layout()
         let w = bounds.width, pad: CGFloat = 10
-        let hintW = min(w * 0.5, 230)
+        let hintW = min(w * 0.55, 265)
         pathLabel.frame = NSRect(x: pad, y: 9, width: max(0, w - hintW - 3 * pad), height: 16)
         hint.frame = NSRect(x: w - pad - hintW, y: 9, width: hintW, height: 16)
         input.frame = NSRect(x: pad, y: 32, width: w - 2 * pad, height: 20)
@@ -207,7 +211,14 @@ final class FilePickerView: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
 
     // MARK: Tastiera
 
-    func controlTextDidChange(_ obj: Notification) { refresh() }
+    func controlTextDidChange(_ obj: Notification) {
+        if input.stringValue == " " {
+            input.stringValue = ""
+            previewSelected()
+            return
+        }
+        refresh()
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {

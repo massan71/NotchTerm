@@ -80,9 +80,19 @@ enum Themes {
                    "#495057", "#E03131", "#37B24D", "#F08C00", "#1C7ED6", "#AE3EC9", "#1098AD", "#ADB5BD"]),
     ]
 
+    static var systemIsDark: Bool {
+        UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleInterfaceStyle"] as? String == "Dark"
+    }
+
+    /// Nome del tema in uso: quello scelto o, se automatico, quello per l'aspetto di macOS.
+    static func activeName(_ config: Config, dark: Bool = systemIsDark) -> String {
+        let a = config.autoTheme
+        return (a.enabled ? (dark ? a.dark : a.light) : config.theme).lowercased()
+    }
+
     /// Tema scelto + override dei colori dal config.
     static func resolve(_ config: Config) -> Theme {
-        var t = all[config.theme.lowercased()] ?? all["notch"]!
+        var t = all[activeName(config)] ?? all["notch"]!
         let c = config.colors
         if let v = c.background { t.background = v }
         if let v = c.foreground { t.foreground = v }

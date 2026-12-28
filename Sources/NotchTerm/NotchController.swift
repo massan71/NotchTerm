@@ -6,6 +6,8 @@ import SwiftTerm
 /// (come Spotlight): il focus dell'app sotto resta intatto.
 final class NotchPanel: NSPanel {
     var keyHandler: ((NSEvent) -> Bool)?
+    /// Clic da intercettare prima delle viste (⌥clic su un percorso).
+    var mouseHandler: ((NSEvent) -> Bool)?
     /// false per i pannelli che mostrano solo informazioni (es. l'avviso musicale).
     var allowsKeyFocus = true
 
@@ -16,6 +18,7 @@ final class NotchPanel: NSPanel {
     /// così funzionano anche le combinazioni con Control (es. ⌃Tab).
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, keyHandler?(event) == true { return }
+        if event.type == .leftMouseDown, mouseHandler?(event) == true { return }
         super.sendEvent(event)
     }
 }
@@ -199,6 +202,15 @@ final class NotchController: NSObject {
 
     /// Selettore di file (⌘O).
     private let filePicker = FilePickerView(frame: .zero)
+    /// Palette (⌘P).
+    private let palette = PaletteView(frame: .zero)
+    /// Anteprima dei file.
+    private let preview = PreviewController()
+    /// Striscia colorata sopra al terminale quando la scheda è su un server SSH.
+    private let sshStrip = NSView(frame: .zero)
+    private var agentWatcher: FolderWatcher?
+    /// Claude Code aspetta l'utente o ha finito: stato, titolo della scheda, azione per mostrarla.
+    var onAgentNotify: ((AgentState, String?, @escaping () -> Void) -> Void)?
     private static let statusBarHeight: CGFloat = 16
 
     /// Ridimensionamento a mano: bordo inferiore e angoli in basso.
@@ -220,6 +232,8 @@ final class NotchController: NSObject {
     var onCommandNotify: ((CommandResult, String?, @escaping () -> Void, (label: String, action: () -> Void)?) -> Void)?
     /// Un comando è partito o finito in una scheda (per l'indicatore nel notch).
     var onActivityChange: (() -> Void)?
+    /// Durate passate, per la stima dell'avanzamento.
+    private var durations = DurationHistory.load()
     /// Apre le impostazioni sulla sezione AI.
     var onOpenAISettings: (() -> Void)?
     private var pendingSave: DispatchWorkItem?
@@ -325,7 +339,19 @@ final class NotchController: NSObject {
             h.onReset = { [weak self] in self?.resetSize() }
             root.addSubview(h)
         }
-        for v in [blockHighlight, gutter, filePicker] as [NSView] { root.addSubview(v) }
+        sshStrip.wantsLayer = true
+        sshStrip.isHidden = true
+        for v in [blockHighlight, gutter, sshStrip, filePicker, palette] as [NSView] { root.addSubview(v) }
+        filePicker.onPreview = { [weak self] path in self?.showPreview(URL(fileURLWithPath: path)) }
+        palette.isHidden = true
+        palette.onClose = { [weak self] in self?.closePalette() }
+        palette.onSave = { [weak self] cmd in self?.saveSnippet(cmd) }
+        palette.onDelete = { [weak self] cmd in self?.deleteSnippet(cmd) }
+        preview.onClose = { [weak self] in self?.previewClosed() }
+        NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
+                                               name: NSWindow.didResignKeyNotification, object: preview.window)
+        notchPanel.mouseHandler = { [weak self] in self?.optionClick($0) ?? false }
+        terminalWindow.mouseHandler = { [weak self] in self?.optionClick($0) ?? false }
 
         NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
                                                name: NSWindow.didResignKeyNotification, object: notchPanel)
@@ -338,6 +364,7 @@ final class NotchController: NSObject {
         } else {
             newTab(directory: nil)
         }
+        watchAgents()
     }
 
     // MARK: - Config
@@ -380,6 +407,7 @@ final class NotchController: NSObject {
         aiButton.toolTip = "\(AIProvider.named(config.ai.provider).askLabel) (⌘J)"
         aiOverlay.applyTheme(foreground: foreground, background: bg)
         filePicker.applyTheme(foreground: foreground, background: bg)
+        palette.applyTheme(foreground: foreground, background: bg)
         blockHighlight.layer?.backgroundColor = foreground.withAlphaComponent(0.07).cgColor
         scheduleBlocksRefresh()
         refreshMedia()
@@ -457,7 +485,10 @@ final class NotchController: NSObject {
         s.onChange = { [weak self] _ in self?.refreshTabBar() }
         s.onExit = { [weak self] in self?.sessionExited($0) }
         s.onCommandFinished = { [weak self] in self?.commandFinished($0, $1) }
-        s.onActivityChange = { [weak self] _ in self?.onActivityChange?() }
+        s.onActivityChange = { [weak self] _ in
+            self?.refreshTabBar()   // il colore del server segue il comando in corso
+            self?.onActivityChange?()
+        }
         // Il terminale va sotto al riquadro dell'assistente.
         root.addSubview(s.view, positioned: .below, relativeTo: resizeHandles[0])
         root.bringBorderToFront()
@@ -477,6 +508,7 @@ final class NotchController: NSObject {
         refreshTabBar()
         selectedBlock = nil
         closeFilePicker(refocus: false)
+        closePalette(refocus: false)
         scheduleBlocksRefresh()
     }
 
@@ -533,6 +565,12 @@ final class NotchController: NSObject {
         case "block-prev": jumpBlock(previous: true)
         case "block-next": jumpBlock(previous: false)
         case "block-copy": copyBlockOutput()
+        case "palette":
+            openPalette()
+            palette.input.stringValue = text
+            palette.refresh()
+        case "palette-run": palette.input.stringValue = text; palette.runSelected()
+        case "preview": showPreview(URL(fileURLWithPath: text))
         case "picker":
             toggleFilePicker()
             filePicker.input.stringValue = text
@@ -540,7 +578,8 @@ final class NotchController: NSObject {
         case "dump":
             // Stato leggibile dai test dal vivo.
             let s = current
-            var lines = ["tmux=\(String(describing: s.tmux)) cwd=\(s.cwd) running=\(s.runningCommand ?? "-") selected=\(String(describing: selectedBlock)) rowH=\(s.view.caretFrame.height) caretY=\(s.view.caretFrame.minY) viewH=\(s.view.bounds.height) viewport=\(s.view.viewport) support=\(s.view.hasBlockSupport)"]
+            var lines = ["agente=\(String(describing: s.agent)) scheda=\(s.tabID) ssh=\(s.sshHost ?? "-") palette=\(palette.shown.prefix(6).map(\.title)) anteprima=\(preview.isShowing)",
+                         "tmux=\(String(describing: s.tmux)) cwd=\(s.cwd) running=\(s.runningCommand ?? "-") selected=\(String(describing: selectedBlock)) rowH=\(s.view.caretFrame.height) caretY=\(s.view.caretFrame.minY) viewH=\(s.view.bounds.height) viewport=\(s.view.viewport) support=\(s.view.hasBlockSupport)"]
             for b in s.blocks() {
                 let st = s.blockStatus[b.id].map { "\($0.exitCode) \($0.command)" } ?? "-"
                 lines.append("\(b) status=\(st) out=\(s.view.output(of: b).prefix(80).debugDescription)")
@@ -897,22 +936,41 @@ final class NotchController: NSObject {
 
     /// Il comando in esecuzione da più tempo (esclusi i programmi interattivi).
     /// `tab` è il titolo della scheda se ce n'è più di una; `count` quanti comandi girano.
-    var activity: (command: String, since: Date, tab: String?, count: Int)? {
-        let running = sessions.filter { s in
-            guard let cmd = s.runningCommand, s.runningSince != nil else { return false }
-            return !isIgnored(cmd)
+    var activity: Activity? {
+        guard let s = activitySession else { return nil }
+        let tab = sessions.count > 1 ? s.plainShortTitle : nil
+        let count = sessions.filter { isBusy($0) }.count
+        if let a = s.agent, a.phase != .done {
+            let text = a.phase == .waiting ? a.detail : a.title
+            return Activity(command: "Claude" + (text.isEmpty ? "" : ": " + text), since: a.since, tab: tab,
+                            count: count, kind: a.phase == .waiting ? .agentWaiting : .agentWorking)
         }
-        guard let oldest = running.min(by: { $0.runningSince! < $1.runningSince! }) else { return nil }
-        return (oldest.runningCommand ?? "", oldest.runningSince!,
-                sessions.count > 1 ? oldest.plainShortTitle : nil, running.count)
+        return Activity(command: s.runningCommand ?? "", since: s.runningSince ?? Date(), tab: tab, count: count)
+    }
+
+    private func isBusy(_ s: TerminalSession) -> Bool {
+        if let a = s.agent { return a.phase != .done }
+        guard let cmd = s.runningCommand else { return false }
+        return !isIgnored(cmd)
+    }
+
+    /// La scheda da mostrare nell'indicatore: prima chi aspetta l'utente, poi chi lavora da più tempo.
+    private var activitySession: TerminalSession? {
+        sessions.filter { $0.agent?.phase == .waiting }.min { $0.agent!.since < $1.agent!.since }
+            ?? sessions.filter { isBusy($0) }.min { started($0) < started($1) }
+    }
+
+    private func started(_ s: TerminalSession) -> Date { s.agent?.since ?? s.runningSince ?? .distantFuture }
+
+    /// Avanzamento del comando mostrato nell'indicatore.
+    func activityProgress() -> CommandProgress? {
+        guard config.commandNotify.progressBar else { return nil }
+        return activitySession?.progress(history: durations)
     }
 
     /// Apre il terminale sulla scheda del comando in corso da più tempo.
     func openRunningTab() {
-        let running = sessions.enumerated().filter { $0.element.runningSince != nil && !isIgnored($0.element.runningCommand ?? "") }
-        if let oldest = running.min(by: { $0.element.runningSince! < $1.element.runningSince! }) {
-            selectTab(oldest.offset)
-        }
+        if let s = activitySession, let i = sessions.firstIndex(where: { $0 === s }) { selectTab(i) }
         open()
     }
 
@@ -1127,10 +1185,207 @@ final class NotchController: NSObject {
                                     kVK_ANSI_A: "selectAll:", kVK_ANSI_Z: "undo:"]
         if let sel = edits[code] {
             NSApp.sendAction(Selector(sel), to: nil, from: nil)
+        } else if code == kVK_ANSI_Y, !filePicker.isHidden {
+            filePicker.previewSelected()
         } else if code == kVK_ANSI_O || code == kVK_ANSI_W {
             closeFilePicker()
+            closePalette()
         }
         return true
+    }
+
+    // MARK: - Anteprima
+
+    private func showPreview(_ url: URL) { preview.show(url, above: panel) }
+
+    private func previewClosed() {
+        guard isOpen else { return }
+        panel.makeKey()
+        panel.makeFirstResponder(filePicker.isHidden ? current.view : filePicker.input)
+    }
+
+    /// ⌥clic su un percorso esistente: anteprima. Altrove il clic resta quello di sempre.
+    private func optionClick(_ e: NSEvent) -> Bool {
+        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == [.option], isOpen,
+              filePicker.isHidden, palette.isHidden else { return false }
+        let v = current.view
+        let p = v.convert(e.locationInWindow, from: nil), cell = v.caretFrame.size
+        guard v.bounds.contains(p), cell.width > 1, cell.height > 1 else { return false }
+        let row = Int((v.bounds.height - p.y) / cell.height), col = Int(p.x / cell.width)
+        current.refreshDirectory()
+        guard let text = v.visibleRowsText(row..<(row + 1)).first,
+              let token = PreviewController.token(in: text, column: col),
+              let url = PreviewController.resolve(token, cwd: current.cwd) else { return false }
+        showPreview(url)
+        return true
+    }
+
+    // MARK: - Palette
+
+    func openPalette() {
+        if !isOpen { open() }
+        closeFilePicker(refocus: false)
+        palette.isHidden = false
+        layoutPalette()
+        palette.open(paletteItems())
+        panel.makeFirstResponder(palette.input)
+    }
+
+    private func layoutPalette() {
+        let w = min(terminalFrame.width, 680), h = min(terminalFrame.height, 380)
+        palette.frame = NSRect(x: terminalFrame.midX - w / 2, y: terminalFrame.maxY - h, width: w, height: h)
+    }
+
+    private func closePalette(refocus: Bool = true) {
+        guard !palette.isHidden else { return }
+        palette.isHidden = true
+        if refocus, isOpen { panel.makeFirstResponder(current.view) }
+    }
+
+    private func paletteItems() -> [PaletteItem] {
+        func item(_ kind: PaletteItem.Kind, _ icon: String, _ title: String, _ detail: String = "", _ run: @escaping () -> Void) -> PaletteItem {
+            PaletteItem(kind: kind, icon: icon, title: title, detail: detail) { [weak self] in
+                self?.closePalette()
+                run()
+            }
+        }
+        var out = config.snippets.map { sn in
+            PaletteItem(kind: .snippet, icon: "star", title: sn.command, detail: sn.name ?? "") { [weak self] in
+                self?.fillSnippet(sn.command, CommandLibrary.fields(in: sn.command), [:])
+            }
+        }
+        if sessions.count > 1 {
+            out += sessions.enumerated().filter { $0.offset != selectedIndex }.map { i, s in
+                item(.tab, "rectangle.on.rectangle", s.plainShortTitle, "scheda \(i + 1)" + (s.runningCommand.map { " · " + $0 } ?? "")) { [weak self, weak s] in
+                    if let self, let i = self.sessions.firstIndex(where: { $0 === s }) { self.selectTab(i) }
+                }
+            }
+        }
+        out += SSH.hosts().map { h in
+            item(.host, "network", h.alias, (["ssh", h.detail].filter { !$0.isEmpty }).joined(separator: " · ")) { [weak self] in self?.connect(h) }
+        }
+        out += availableTmuxSessions().map { t in
+            item(.session, "square.stack.3d.up", t.target.session, "sessione tmux") { [weak self] in
+                self?.newTab(directory: nil, tmux: t.target)
+            }
+        }
+        out += [
+            item(.action, "plus", "Nuova scheda", "⌘T") { [weak self] in self?.newTabAction() },
+            item(.action, "folder", "Scegli un file", "⌘O") { [weak self] in self?.toggleFilePicker() },
+            item(.action, "magnifyingglass", "Cerca nel terminale", "⌘F") { [weak self] in self?.findAction(.showFindPanel) },
+            item(.action, "doc.on.doc", "Copia l'output dell'ultimo comando", "⌘⇧C") { [weak self] in self?.copyBlockOutput() },
+            item(.action, config.detached ? "pin" : "macwindow", config.detached ? "Riaggancia in alto" : "Stacca in una finestra") { [weak self] in self?.toggleDetached() },
+            item(.action, "arrow.clockwise", "Riavvia la shell della scheda") { [weak self] in self?.restartShell() },
+            item(.action, "gearshape", "Impostazioni", "⌘,") { [weak self] in self?.close(); self?.onOpenConfig?() },
+        ]
+        if config.ai.enabled {
+            out += [
+                item(.action, "sparkles", "Chiedi un comando all'AI", "⌘I") { [weak self] in self?.askAI() },
+                item(.action, "sparkles", "Chat con l'AI", "⌘J") { [weak self] in self?.chatAI() },
+            ]
+        }
+        out += Themes.names.map { name in item(.action, "paintpalette", "Tema: \(name)") { ConfigStore.selectTheme(name) } }
+        let shell = config.shell.isEmpty ? (ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") : config.shell
+        let saved = Set(config.snippets.map(\.command))
+        out += CommandLibrary.history(shell: (shell as NSString).lastPathComponent).filter { !saved.contains($0) }.map { cmd in
+            item(.history, "clock", cmd) { [weak self] in self?.type(cmd) }
+        }
+        return out
+    }
+
+    /// Scrive nel prompt senza eseguire (incollando, così gli a capo non partono da soli).
+    private func type(_ command: String) {
+        if command.contains("\n"), current.view.terminalStateSnapshot().bracketedPasteMode {
+            current.view.send(txt: "\u{1B}[200~" + command + "\u{1B}[201~")
+        } else {
+            current.view.send(txt: command.replacingOccurrences(of: "\n", with: " "))
+        }
+    }
+
+    /// Chiede un campo alla volta, poi scrive il comando.
+    private func fillSnippet(_ command: String, _ fields: [String], _ values: [String: String]) {
+        guard let next = fields.first else {
+            closePalette()
+            type(CommandLibrary.fill(command, values))
+            return
+        }
+        palette.ask(next, for: CommandLibrary.fill(command, values)) { [weak self] v in
+            self?.fillSnippet(command, Array(fields.dropFirst()), values.merging([next: v]) { _, new in new })
+        }
+    }
+
+    private func saveSnippet(_ command: String) {
+        guard !config.snippets.contains(where: { $0.command == command }) else { return }
+        storeSnippets(config.snippets + [Config.Snippet(command: command)])
+    }
+
+    private func deleteSnippet(_ command: String) { storeSnippets(config.snippets.filter { $0.command != command }) }
+
+    private func storeSnippets(_ list: [Config.Snippet]) {
+        config.snippets = list
+        ConfigStore.set("snippets", list.map { ["command": $0.command].merging($0.name.map { ["name": $0] } ?? [:]) { a, _ in a } })
+        let query = palette.input.stringValue
+        palette.open(paletteItems())
+        palette.input.stringValue = query
+        palette.refresh()
+    }
+
+    // MARK: - Server SSH
+
+    /// Apre una scheda e si collega; uscendo dal server si torna alla shell locale.
+    func connect(_ host: SSHHost) {
+        newTab(directory: nil)
+        if !isOpen { open() }
+        let s = current
+        // La shell deve essere pronta: il comando si scrive un attimo dopo.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { s.view.send(txt: "ssh \(Self.shellEscape(host.alias))\r") }
+    }
+
+    // MARK: - Claude Code
+
+    private func watchAgents() {
+        guard config.claudeInNotch, agentWatcher == nil else { return }
+        let dir = AgentLink.events(in: AgentLink.directory)
+        // Quello che è successo ad app chiusa aggiorna lo stato, senza avvisi.
+        for (tab, e) in AgentLink.drain(dir) { apply(e, tab: tab, notify: false) }
+        agentWatcher = FolderWatcher(dir) { [weak self] in
+            MainActor.assumeIsolated { for (tab, e) in AgentLink.drain(dir) { self?.apply(e, tab: tab, notify: true) } }
+        }
+        onActivityChange?()
+    }
+
+    private func apply(_ e: AgentEvent, tab: String, notify: Bool) {
+        guard let i = sessions.firstIndex(where: { $0.tabID == tab }) else { return }
+        let s = sessions[i], old = s.agent
+        s.agent = e.applied(to: old)
+        guard s.agent != old else { return }
+        if notify, let a = s.agent, a.phase != .working, a.phase != old?.phase || a.detail != old?.detail {
+            let waiting = a.phase == .waiting
+            push(title: waiting ? "Claude aspetta te" : "Claude ha finito",
+                 message: tabTitle(s).map { "Scheda \($0)." } ?? "Apri NotchTerm per rispondere.", details: a.detail, failed: false)
+            if !(isOpen && i == selectedIndex) {
+                s.badge = waiting ? "✋" : "✓"
+                if !isOpen {
+                    onAgentNotify?(a, tabTitle(s)) { [weak self, weak s] in
+                        guard let self, let s, let i = self.sessions.firstIndex(where: { $0 === s }) else { return }
+                        self.selectTab(i)
+                        self.open()
+                    }
+                }
+            }
+        }
+        refreshTabBar()
+        onActivityChange?()
+    }
+
+    private func tabTitle(_ s: TerminalSession) -> String? { sessions.count > 1 ? s.plainShortTitle : nil }
+
+    // MARK: - Avvisi sul telefono
+
+    private func push(title: String, message: String, details: String, failed: Bool) {
+        let p = config.push
+        guard p.enabled, Push.isAway(minutes: p.awayMinutes) else { return }
+        Push.send(p, title: title, message: p.details && !details.isEmpty ? details + "\n" + message : message, failed: failed)
     }
 
     func saveTabs() {
@@ -1151,7 +1406,18 @@ final class NotchController: NSObject {
     // MARK: - Fine comando
 
     private func commandFinished(_ s: TerminalSession, _ result: CommandResult) {
+        if result.succeeded, !result.directory.isEmpty, !isIgnored(result.command) {
+            let before = durations
+            durations.record(result.command, directory: result.directory, seconds: result.duration)
+            if durations != before { durations.save() }
+        }
         let cfg = config.commandNotify
+        if cfg.enabled, result.duration >= max(cfg.minDuration, 30), cfg.notifyOnSuccess || !result.succeeded, !isIgnored(result.command) {
+            let time = CommandResult.format(result.duration)
+            push(title: result.succeeded ? "Comando completato" : "Comando fallito",
+                 message: result.succeeded ? "Ha impiegato \(time)." : "Errore \(result.exitCode) dopo \(time).",
+                 details: result.command, failed: !result.succeeded)
+        }
         guard cfg.enabled, result.duration >= cfg.minDuration,
               cfg.notifyOnSuccess || !result.succeeded, !isIgnored(result.command),
               let index = sessions.firstIndex(where: { $0 === s }) else { return }
@@ -1220,7 +1486,10 @@ final class NotchController: NSObject {
     private func refreshTabBar() {
         guard !sessions.isEmpty else { return }
         let titles = sessions.count == 1 ? [current.displayTitle] : sessions.map(\.shortTitle)
-        tabBar.update(titles: titles, selected: selectedIndex, tint: foreground)
+        let accents = sessions.map { s in config.sshTint ? s.sshHost.flatMap { NSColor(hex: SSH.color(for: $0, custom: config.sshColors)) } : nil }
+        tabBar.update(titles: titles, selected: selectedIndex, tint: foreground, accents: accents)
+        sshStrip.layer?.backgroundColor = accents[selectedIndex]?.cgColor
+        sshStrip.isHidden = accents[selectedIndex] == nil
         terminalWindow.title = current.displayTitle   // Mission Control, menu Finestra
         tabBar.isHidden = !config.showHeader
         newTabButton.isHidden = !config.showHeader
@@ -1287,7 +1556,9 @@ final class NotchController: NSObject {
                                height: bodyH - headerH - bottom - 6)
         statusBar.isHidden = !showStatus
         gutter.frame = NSRect(x: terminalFrame.minX - 11, y: terminalFrame.minY, width: 10, height: terminalFrame.height)
+        sshStrip.frame = NSRect(x: terminalFrame.minX, y: terminalFrame.maxY + 2, width: terminalFrame.width, height: 2)
         layoutFilePicker()
+        layoutPalette()
         scheduleBlocksRefresh()
         statusBar.frame = NSRect(x: ear + pad, y: statusY, width: bodyW - 2 * pad, height: Self.statusBarHeight)
         for s in sessions { s.view.frame = terminalFrame }
@@ -1491,7 +1762,7 @@ final class NotchController: NSObject {
         isOpen ? close() : open()
     }
 
-    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView, statusBar, gutter] }
+    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView, statusBar, gutter, sshStrip] }
 
     // MARK: - Musica
 
@@ -1567,6 +1838,8 @@ final class NotchController: NSObject {
         isOpen = false
         stopStats()
         closeFilePicker(refocus: false)
+        closePalette(refocus: false)
+        preview.close()
         if aiShown { closeAI(refocus: false) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         if config.detached {
@@ -1609,7 +1882,7 @@ final class NotchController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isOpen else { return }
             let key = NSApp.keyWindow
-            if key === self.notchPanel || key === self.aiWindow { return }
+            if key === self.notchPanel || key === self.aiWindow || key === self.preview.window { return }
             self.close()
         }
     }
@@ -1636,6 +1909,15 @@ final class NotchController: NSObject {
         let mods = e.modifierFlags.intersection([.command, .control, .option, .shift])
         let code = Int(e.keyCode)
 
+        if !palette.isHidden {
+            if (panel.firstResponder as? NSTextView)?.delegate === palette.input {
+                if mods == [.command], palette.handleCommandKey(code) { return true }
+                if mods == [.command], code == kVK_ANSI_P { closePalette(); return true }
+                return handlePickerKey(mods, code)
+            }
+            closePalette(refocus: false)
+        }
+        if code == kVK_ANSI_P, mods == [.command] { openPalette(); return true }
         if !filePicker.isHidden {
             if (panel.firstResponder as? NSTextView)?.delegate === filePicker.input { return handlePickerKey(mods, code) }
             closeFilePicker(refocus: false)   // si è cliccato altrove: il tasto va dove deve

@@ -11,6 +11,8 @@ final class TabPill: NSView {
     var isSelected = false { didSet { refresh() } }
     var showsPill = true { didSet { refresh() } }
     var tint: NSColor = .white { didSet { refresh() } }
+    /// Colore del server SSH della scheda.
+    var accent: NSColor? { didSet { refresh() } }
     private var hovering = false { didSet { refresh() } }
     private var tracking: NSTrackingArea?
 
@@ -62,10 +64,10 @@ final class TabPill: NSView {
         let showClose = showsPill && (hovering || isSelected) && bounds.width > 44
         closeButton.isHidden = !showClose
         closeButton.contentTintColor = tint.withAlphaComponent(0.7)
-        label.textColor = tint
+        label.textColor = accent ?? tint
         label.alphaValue = (!showsPill || isSelected) ? 0.9 : (hovering ? 0.75 : 0.5)
         let bgAlpha: CGFloat = showsPill ? (isSelected ? 0.16 : (hovering ? 0.08 : 0)) : 0
-        layer?.backgroundColor = tint.withAlphaComponent(bgAlpha).cgColor
+        layer?.backgroundColor = (accent ?? tint).withAlphaComponent(accent != nil && showsPill ? max(0.14, bgAlpha * 1.7) : bgAlpha).cgColor
         needsLayout = true
     }
 
@@ -94,7 +96,7 @@ final class TabBarView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func update(titles: [String], selected: Int, tint: NSColor) {
+    func update(titles: [String], selected: Int, tint: NSColor, accents: [NSColor?] = []) {
         self.titles = titles
         self.selected = selected
         self.tint = tint
@@ -112,6 +114,7 @@ final class TabBarView: NSView {
             p.label.lineBreakMode = single ? .byTruncatingHead : .byTruncatingTail
             p.toolTip = titles[i]
             p.tint = tint
+            p.accent = accents.indices.contains(i) ? accents[i] : nil
             p.showsPill = !single
             p.isSelected = i == selected
             p.onSelect = { [weak self] in self?.onSelect?(i) }

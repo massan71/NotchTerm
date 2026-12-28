@@ -52,6 +52,8 @@ struct Config: Codable, Equatable {
         var liveIndicator: Bool = true
         /// Secondi di esecuzione dopo cui compare l'indicatore.
         var liveIndicatorDelay: Double = 3
+        /// Barra di progresso nell'indicatore, quando l'avanzamento è noto o stimabile.
+        var progressBar: Bool = true
         /// Programmi interattivi da ignorare (né indicatore né avviso), confrontati
         /// con il primo comando della riga.
         var ignore: [String] = ["vim", "nvim", "vi", "nano", "emacs", "micro", "hx", "less", "more", "man",
@@ -66,6 +68,31 @@ struct Config: Codable, Equatable {
         var path: String = ""
         /// Mostra la barra di stato di tmux in fondo.
         var statusLine: Bool = false
+    }
+
+    /// Un comando salvato, richiamabile dalla palette. "{{nome}}" è un campo da riempire.
+    struct Snippet: Codable, Equatable {
+        var command: String
+        var name: String?
+    }
+
+    /// Tema che segue l'aspetto chiaro o scuro di macOS.
+    struct AutoTheme: Codable, Equatable {
+        var enabled: Bool = false
+        var light: String = "paper"
+        var dark: String = "notch"
+    }
+
+    /// Avvisi sul telefono tramite ntfy, quando non si è al Mac.
+    struct Push: Codable, Equatable {
+        var enabled: Bool = false
+        var server: String = "https://ntfy.sh"
+        /// Argomento a cui iscriversi dall'app: chi lo conosce legge gli avvisi.
+        var topic: String = ""
+        /// Minuti senza usare il Mac dopo cui gli avvisi vanno al telefono.
+        var awayMinutes: Double = 3
+        /// Include il testo dei comandi e delle risposte.
+        var details: Bool = false
     }
 
     /// Barra dei parametri vitali in fondo al terminale.
@@ -147,6 +174,15 @@ struct Config: Codable, Equatable {
     var ai: AI = AI()
     var statusBar: StatusBar = StatusBar()
     var tmux: Tmux = Tmux()
+    var snippets: [Snippet] = []
+    var autoTheme: AutoTheme = AutoTheme()
+    var push: Push = Push()
+    /// Mostra nel notch cosa fa Claude Code (vale per le nuove schede).
+    var claudeInNotch: Bool = true
+    /// Colora le schede collegate a un server SSH.
+    var sshTint: Bool = true
+    /// Colori scelti per i server: nome o modello ("*.esempio.it") → "#RRGGBB".
+    var sshColors: [String: String] = [:]
     /// Barrette a sinistra che raggruppano ogni comando con il suo output.
     var commandBlocks: Bool = true
     /// Righe di cronologia conservate per scheda (vale per le nuove schede).
@@ -237,6 +273,14 @@ enum ConfigStore {
 
     /// Sceglie un tema togliendo gli override di aspetto, così valgono i default del tema.
     static func selectTheme(_ name: String) {
+        var auto = load().0.autoTheme
+        if auto.enabled {
+            // Con il tema automatico si cambia quello dell'aspetto attuale.
+            if Themes.systemIsDark { auto.dark = name } else { auto.light = name }
+            update(set: ["autoTheme": ["enabled": true, "light": auto.light, "dark": auto.dark]],
+                   remove: ["material", "opacity", "borderOpacity", "blur"])
+            return
+        }
         update(set: ["theme": name], remove: ["material", "opacity", "borderOpacity", "blur"])
     }
 

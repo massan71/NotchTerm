@@ -91,6 +91,17 @@ scheda del comando. Quando finisce, il notch si allarga con il comando, l'esito 
 e la durata; un clic sull'avviso riapre il terminale su quella scheda. Se il terminale è aperto su un'altra
 scheda, quella scheda mostra ✓ o ✗ nel titolo.
 
+Quando si sa a che punto è il comando, al posto dell'anello compaiono la **percentuale** e una **barra di
+progresso**. L'avanzamento si ricava, in quest'ordine:
+
+1. da quello che il programma dichiara con la sequenza standard OSC 9;4 (rosso in caso di errore, giallo in pausa);
+2. da ciò che stampa: `45%`, `[72 / 73]`, `Step 3/10`. Un numero che non cambia (`Copertura: 87%`) viene ignorato;
+3. da quanto è durato lo stesso comando nella stessa cartella le volte precedenti. È una stima: si riconosce dal
+   `~`, dal colore più tenue e non supera il 95%.
+
+Le durate stanno in `~/Library/Application Support/NotchTerm/durations.json`; dei comandi si conserva solo
+un'impronta, non il testo. La barra si spegne con `"progressBar": false` in `commandNotify`.
+
 Per default l'indicatore compare dopo 3 secondi e l'avviso per i comandi che durano almeno 10 secondi; si
 regola in Impostazioni → Shell o con `commandNotify` nel config. Editor, pager, `ssh`, `tmux` e simili sono
 esclusi: l'elenco è `commandNotify.ignore`.
@@ -111,6 +122,60 @@ Si disattiva con `"shellIntegration": false`.
 Con altre shell basta emettere a fine comando la sequenza
 `ESC ] 7501 ; id=notchterm : state=done|error : title=<comando in base64> : msg=<"codice durata" in base64> BEL`
 (e `state=working` all'inizio).
+
+## Claude Code nel notch
+
+Avvii `claude` in una scheda, chiudi il terminale e il notch racconta a che punto è:
+
+- **sta lavorando:** indicatore viola con il tempo trascorso;
+- **aspetta te:** il notch si allarga con la richiesta (un permesso, una domanda) e poi resta una mano ambra finché non rispondi;
+- **ha finito:** avviso con la prima riga della risposta.
+
+Un clic porta alla scheda giusta; a terminale aperto le altre schede mostrano ✋ o ✓. I permessi si danno sempre nel
+terminale, dove si vede cosa si autorizza. Funziona con più sessioni insieme e dentro tmux, nelle schede aperte da
+questa versione in poi.
+
+NotchTerm aggiunge i suoi hook solo all'esecuzione (`claude --settings …`, dalla funzione `claude` dell'integrazione
+con la shell): le tue impostazioni di Claude Code non vengono modificate. Gli eventi passano da file privati in
+`~/Library/Application Support/NotchTerm/claude`, cancellati appena letti. Si disattiva con `"claudeInNotch": false`.
+
+## Palette dei comandi
+
+**⌘P** cerca in un posto solo comandi salvati, schede, server SSH, sessioni tmux, azioni dell'app, temi e cronologia
+della shell. Un comando scelto viene scritto nel prompt **senza eseguirlo**.
+
+**⌘S** su una voce della cronologia la salva tra i comandi, **⌘⌫** la toglie. I comandi salvati possono avere campi da
+riempire, scritti tra doppie graffe:
+
+```json
+"snippets": [
+  { "name": "copia sul server", "command": "rsync -av {{file}} {{server}}:/srv/" }
+]
+```
+
+## Server SSH
+
+I server di `~/.ssh/config` (compresi gli `Include`) sono nella palette e nel menu nella barra → **Server SSH**: si apre
+una scheda già collegata. Finché una scheda è su un server, linguetta e bordo in alto prendono il suo colore: **rosso** se
+nel nome c'è `prod`, altrimenti uno fisso per ogni server. Si scelgono con
+`"sshColors": { "*.esempio.it": "#51CF66" }`; `"sshTint": false` li toglie.
+
+## Anteprima dei file
+
+**⌥clic** su un percorso nel terminale (anche `file.swift:12:5`) ne apre l'anteprima: immagini, PDF, testi, video. Nel
+selettore ⌘O basta **spazio** con il campo vuoto, o **⌘Y**. Esc o spazio la chiudono.
+
+## Avvisi sul telefono
+
+Quando non sei al Mac (schermo bloccato, o fermo da qualche minuto) la fine dei comandi oltre i 30 secondi e gli avvisi di
+Claude Code possono arrivare sul telefono, tramite [ntfy](https://ntfy.sh). È spento finché non lo attivi:
+
+1. installa l'app gratuita **ntfy** sul telefono;
+2. in Impostazioni → Collegamenti attiva gli avvisi e copia l'argomento;
+3. iscriviti a quell'argomento dall'app e premi **Manda una prova**.
+
+Gli avvisi passano da ntfy.sh (o da un tuo server) e **chi conosce l'argomento può leggerli**: il nome è casuale, non
+condividerlo. Il testo dei comandi e delle risposte parte solo con l'opzione apposita.
 
 ## Blocchi dei comandi
 
@@ -252,8 +317,13 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `maxTabWidth` | `170` | Larghezza massima di una linguetta |
 | `media` | `{"enabled": true, "showInHeader": true, "peekOnTrackChange": true, "peekDuration": 4}` | Spotify / Apple Music |
 | `notchZone` | `{"hoverToOpen": true, "hoverDelay": 0.3, "clickToOpen": true, "dropFiles": true}` | Il notch a terminale chiuso |
-| `commandNotify` | `{"enabled": true, "minDuration": 10, "notifyOnSuccess": true, "liveIndicator": true, "liveIndicatorDelay": 3, "ignore": ["vim", "less", "ssh", …]}` | Indicatore dei comandi in corso e avviso a fine comando |
+| `commandNotify` | `{"enabled": true, "minDuration": 10, "notifyOnSuccess": true, "liveIndicator": true, "liveIndicatorDelay": 3, "progressBar": true, "ignore": ["vim", "less", "ssh", …]}` | Indicatore dei comandi in corso e avviso a fine comando |
 | `ai` | `{"enabled": true, "provider": "claude", "model": "", "baseURL": "", "contextLines": 60}` | Assistente AI (`model`/`baseURL` vuoti = predefiniti del fornitore) |
+| `autoTheme` | `{"enabled": false, "light": "paper", "dark": "notch"}` | Tema che segue l'aspetto chiaro o scuro di macOS |
+| `claudeInNotch` | `true` | Mostra nel notch cosa fa Claude Code |
+| `snippets` | `[]` | Comandi salvati: `{"name": …, "command": …}` |
+| `sshTint`, `sshColors` | `true`, `{}` | Colori delle schede collegate a un server |
+| `push` | `{"enabled": false, "server": "https://ntfy.sh", "topic": "", "awayMinutes": 3, "details": false}` | Avvisi sul telefono |
 | `commandBlocks` | `true` | Barrette che raggruppano ogni comando con il suo output |
 | `scrollback` | `5000` | Righe di cronologia per scheda (vale per le nuove schede) |
 | `tmux` | `{"enabled": false, "path": "", "statusLine": false}` | Nuove schede dentro tmux (`path` vuoto = lo cerca da solo) |
@@ -299,7 +369,7 @@ All'avvio NotchTerm riapre le schede della volta precedente, ognuna nella sua ca
 
 ## Altre scorciatoie dentro il terminale
 
-⌘F cerca nello storico (⌘G / ⌘⇧G successivo / precedente, Esc chiude) · ⌘O scegli un file · ⌘↑ ⌘↓ comando precedente / successivo · ⌘⇧C copia l'output · ⌘I chiedi un comando all'AI ·
+⌘F cerca nello storico (⌘G / ⌘⇧G successivo / precedente, Esc chiude) · ⌘P palette dei comandi · ⌘O scegli un file · ⌥clic anteprima · ⌘↑ ⌘↓ comando precedente / successivo · ⌘⇧C copia l'output · ⌘I chiedi un comando all'AI ·
 ⌘⇧E spiega selezione o ultimo errore · ⌘J chat con l'AI · ⌘C copia · ⌘V incolla · ⌘A seleziona tutto · ⌘K pulisci · ⌘+ / ⌘− / ⌘0 dimensione testo · ⌘, impostazioni
 
 ## Aprire da script
@@ -324,6 +394,10 @@ Sostituisci `toggle` con `newtab` per una nuova scheda, `settings` per le impost
 - `Sources/NotchTerm/CommandBlocks.swift` — blocchi dei comandi: lettura dal terminale e barrette
 - `Sources/NotchTerm/Tmux.swift` — server, sessioni e comandi tmux
 - `Sources/NotchTerm/FilePicker.swift` — selettore di file (⌘O)
+- `Sources/NotchTerm/CommandProgress.swift` — avanzamento dei comandi: dichiarato, letto dall'output o stimato
+- `Sources/NotchTerm/Agent.swift` — Claude Code: hook, eventi e stato
+- `Sources/NotchTerm/Palette.swift` — palette, comandi salvati e cronologia
+- `Sources/NotchTerm/SSH.swift`, `Preview.swift`, `Push.swift` — server SSH, anteprima dei file, avvisi sul telefono
 - `Sources/NotchTerm/TabStore.swift` — schede salvate e ripristinate all'avvio
 - `Sources/NotchTerm/AI.swift` — fornitori, Portachiavi, client in streaming (Claude e compatibili OpenAI), prompt
 - `Sources/NotchTerm/AIOverlay.swift` — contenuto della finestra dell'assistente (chat, comandi, spiegazioni)

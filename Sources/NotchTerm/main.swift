@@ -66,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         #endif
+        // Il tema automatico segue l'aspetto di macOS (la notifica arriva un attimo prima del cambio).
+        DistributedNotificationCenter.default().addObserver(forName: .init("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                MainActor.assumeIsolated { if self?.controller.config.autoTheme.enabled == true { self?.reloadConfig(silent: true) } }
+            }
+        }
         watcher = ConfigWatcher { [weak self] in self?.reloadConfig(silent: true) }
         if let error { showError(error) }
     }
@@ -100,6 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onCommandNotify = { [weak self] result, tab, show, ask in
             self?.peek.show(command: result, tab: tab, onClick: show, ask: ask)
         }
+        controller.onAgentNotify = { [weak self] agent, tab, show in
+            let waiting = agent.phase == .waiting
+            let title = waiting ? "Claude aspetta te" : "Claude ha finito"
+            let detail = agent.detail.isEmpty ? agent.title : agent.detail
+            self?.peek.show(symbol: waiting ? "hand.raised.fill" : "sparkles",
+                            color: waiting ? ActivityIndicatorController.amber : NSColor(srgbRed: 0.75, green: 0.6, blue: 1, alpha: 1),
+                            title: title + (tab.map { "  ·  " + $0 } ?? ""), detail: detail,
+                            duration: waiting ? 12 : 7, onClick: show)
+        }
         controller.onWillOpen = { [weak self] in
             self?.peek.hide(immediately: true)
             self?.nowPlaying.refreshIfNeeded()
@@ -129,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setUpActivity(_ config: Config) {
         activity = ActivityIndicatorController(config: config)
+        activity.progressProvider = { [weak self] in self?.controller.activityProgress() }
         activity.onClick = { [weak self] in self?.controller.openRunningTab() }
         controller.onActivityChange = { [weak self] in self?.refreshActivity() }
         peek.onVisibilityChange = { [weak self] in self?.refreshActivity() }
@@ -215,6 +231,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.target = self
         menu.addItem(toggle)
         add(menu, "Nuova scheda", #selector(newTab), "")
+        menu.addItem(BlockMenuItem(title: "Palette dei comandi…") { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self?.controller.openPalette() }
+        })
         add(menu, cfg.detached ? "Riaggancia in alto" : "Stacca in una finestra macOS", #selector(toggleDetached), "")
         let hk = NSMenuItem(title: "Scorciatoia: \(HotKey.display(cfg.hotkey))", action: nil, keyEquivalent: "")
         hk.isEnabled = false
@@ -227,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let it = NSMenuItem(title: name, action: #selector(pickTheme(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = name
-            it.state = cfg.theme.lowercased() == name ? .on : .off
+            it.state = Themes.activeName(cfg) == name ? .on : .off
             themes.addItem(it)
         }
         themeItem.submenu = themes
@@ -244,6 +263,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         screenItem.submenu = screens
         menu.addItem(screenItem)
+
+        let hosts = SSH.hosts()
+        if !hosts.isEmpty {
+            let sshItem = NSMenuItem(title: "Server SSH", action: nil, keyEquivalent: "")
+            let list = NSMenu()
+            for h in hosts.prefix(40) {
+                let it = BlockMenuItem(title: h.detail.isEmpty ? h.alias : "\(h.alias)  (\(h.detail))") { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self?.controller.connect(h) }
+                }
+                it.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(paletteColors: [NSColor(hex: SSH.color(for: h.alias, custom: cfg.sshColors)) ?? .gray]))
+                list.addItem(it)
+            }
+            sshItem.submenu = list
+            menu.addItem(sshItem)
+        }
 
         let tmuxSessions = controller.availableTmuxSessions()
         if !tmuxSessions.isEmpty {

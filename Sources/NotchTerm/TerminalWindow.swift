@@ -6,6 +6,7 @@ import AppKit
 @MainActor
 final class TerminalWindow: NSWindow, NSWindowDelegate {
     var keyHandler: ((NSEvent) -> Bool)?
+    var mouseHandler: ((NSEvent) -> Bool)?
     /// Il pulsante rosso nasconde il terminale invece di distruggerlo.
     var onCloseRequest: (() -> Void)?
     /// La finestra ha cambiato misura (il contenuto va ridisposto).
@@ -37,6 +38,7 @@ final class TerminalWindow: NSWindow, NSWindowDelegate {
     /// Le scorciatoie si intercettano prima che arrivino al terminale, come nel pannello.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, keyHandler?(event) == true { return }
+        if event.type == .leftMouseDown, mouseHandler?(event) == true { return }
         super.sendEvent(event)
     }
 

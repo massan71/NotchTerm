@@ -82,7 +82,7 @@ import Testing
     @Test func attachesToTheRightServer() {
         let conf = URL(fileURLWithPath: "/c")
         let own = Tmux.attachArguments(.init(socket: "notchterm", session: "notchterm-1"), directory: "/d", config: conf)
-        #expect(own.suffix(6) == ["new-session", "-A", "-s", "notchterm-1", "-c", "/d"])
+        #expect(own.suffix(8) == ["new-session", "-A", "-s", "notchterm-1", "-c", "/d", "-e", "NOTCHTERM_TAB=notchterm-1"])
         let user = Tmux.attachArguments(.init(socket: nil, session: "x"), directory: "/d", config: conf)
         #expect(user == ["attach-session", "-t", "=x"])
     }

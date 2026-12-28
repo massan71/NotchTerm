@@ -53,7 +53,7 @@ enum Tmux {
             "set -g mouse on",
             "set -g set-clipboard on",
             "set -g default-terminal tmux-256color",
-            "set -gq 'terminal-features[100]' 'xterm-256color:RGB:clipboard'",
+            "set -gq 'terminal-features[100]' 'xterm-256color:RGB:clipboard:progressbar'",
             "set -g destroy-unattached off",
         ]
         for (k, v) in env.sorted(by: { $0.key < $1.key }) { lines.append("set-environment -g \(quote(k)) \(quote(v))") }
@@ -82,7 +82,8 @@ enum Tmux {
         }
         // La configurazione si rilegge anche a server già acceso, così valgono le ultime impostazioni.
         return ["-L", socket, "-f", config.path, "start-server", ";", "source-file", config.path, ";",
-                "new-session", "-A", "-s", target.session, "-c", directory]
+                "new-session", "-A", "-s", target.session, "-c", directory,
+                "-e", "NOTCHTERM_TAB=" + target.session]
     }
 
     static func socketArguments(_ target: TmuxTarget) -> [String] {

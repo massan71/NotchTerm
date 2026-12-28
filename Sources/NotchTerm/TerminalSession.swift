@@ -16,16 +16,27 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
 
     /// Comandi in esecuzione (dagli hook della shell). Fuori da tmux è al massimo uno;
     /// dentro tmux uno per riquadro.
-    private var running: [String: (command: String, since: Date)] = [:]
+    private var running: [String: (command: String, since: Date, directory: String)] = [:]
+    /// Avanzamento del comando in corso.
+    private var tracker = ProgressTracker()
+    private var oscObservation: TerminalOscObservation?
     /// Ultimo esito già visto per ogni id: gli avvisi arrivano come stato, non come evento.
     private var lastDone: [String: String] = [:]
-    private var oldestRunning: (command: String, since: Date)? { running.values.min { $0.since < $1.since } }
+    private var oldestRunning: (command: String, since: Date, directory: String)? { running.values.min { $0.since < $1.since } }
     /// Comando in esecuzione da più tempo, se c'è.
     var runningCommand: String? { oldestRunning?.command }
     /// Da quando è in esecuzione.
     var runningSince: Date? { oldestRunning?.since }
     /// Sessione tmux della scheda, se ne usa una.
     var tmux: TmuxTarget?
+    private let uuid = UUID().uuidString.lowercased()
+    /// Nome con cui gli hook di Claude Code indicano la scheda; in tmux resta lo stesso
+    /// anche riaprendo l'app.
+    var tabID: String { tmux?.session ?? uuid }
+    /// Cosa sta facendo Claude Code qui, se è aperto.
+    var agent: AgentState?
+    /// Server SSH a cui è collegata la scheda.
+    var sshHost: String? { running.values.lazy.compactMap { SSH.target(of: $0.command) }.first }
     private var startedAt = Date.distantPast
     /// tmux si è chiuso appena partito: qualcosa non va, meglio una shell normale.
     var tmuxFailed: Bool { tmux != nil && Date().timeIntervalSince(startedAt) < 1.5 }
@@ -47,6 +58,11 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         super.init()
         view.wantsLayer = true
         view.processDelegate = self
+        oscObservation = view.observeOscEvents { [weak self] event in
+            guard event.code == 9 else { return }
+            let payload = String(decoding: event.payload, as: UTF8.self)
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.tracker.report(payload) } }
+        }
     }
 
     var isRunning: Bool { view.process?.running == true }
@@ -72,6 +88,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         cwd = dir
         shellTitle = ""
         startedAt = Date()
+        agent = nil
         blockStatus = [:]
         knownBlocks = []
         lastDone = [:]
@@ -79,10 +96,12 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
             running = [:]
             onActivityChange?(self)
         }
+        let claude = config.claudeInNotch && config.shellIntegration ? AgentLink.prepare() : [:]
         if let target = tmux, let bin = Tmux.binary(config.tmux.path) {
             // Shell e integrazione le avvia il server tmux, secondo la sua configurazione.
             if target.socket == Tmux.socket {
-                let conf = Tmux.configuration(shell: shell, launch: launch, env: config.env,
+                let conf = Tmux.configuration(shell: shell, launch: launch,
+                                              env: config.env.merging(claude) { mine, _ in mine },
                                               statusLine: config.tmux.statusLine)
                 try? FileManager.default.createDirectory(at: Tmux.configURL.deletingLastPathComponent(),
                                                          withIntermediateDirectories: true)
@@ -93,6 +112,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
                               environment: env, execName: nil, currentDirectory: dir)
         } else {
             tmux = nil
+            if !claude.isEmpty { env += claude.map { "\($0.key)=\($0.value)" } + ["NOTCHTERM_TAB=\(tabID)"] }
             view.startProcess(executable: shell, args: launch.args, environment: env + launch.env,
                               execName: nil, currentDirectory: dir)
         }
@@ -110,6 +130,20 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
             Tmux.kill(bin, target)
         }
         terminate()
+    }
+
+    /// Avanzamento del comando in corso: dichiarato dal programma, letto da ciò che stampa
+    /// o, in mancanza, stimato dalle volte precedenti. Da chiamare ogni secondo circa.
+    func progress(history: DurationHistory) -> CommandProgress? {
+        guard let r = oldestRunning else { return nil }
+        // Le ultime righe scritte, fino a quella del cursore.
+        let state = view.terminalStateSnapshot()
+        let rows = view.visibleRowsText(0..<(state.cursor.row + 1))
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        tracker.observe(Array(rows.suffix(4)))
+        if let p = tracker.current { return p }
+        guard !tracker.isIndeterminate, let expected = history.expected(r.command, directory: r.directory) else { return nil }
+        return DurationHistory.estimate(elapsed: Date().timeIntervalSince(r.since), expected: expected)
     }
 
     // MARK: Blocchi dei comandi
@@ -253,17 +287,21 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
             case .working:
                 let cmd = r.title ?? ""
                 if running[r.id]?.command != cmd {
-                    running[r.id] = (cmd, Date())
+                    if running.isEmpty { tracker = ProgressTracker() }
+                    running[r.id] = (cmd, Date(), cwd)
                     changed = true
                 }
             case .done, .error:
                 let mark = (r.title ?? "") + "\u{0}" + (r.message ?? "")
                 // I comandi rapidissimi si vedono direttamente finiti.
-                guard running.removeValue(forKey: r.id) != nil || lastDone[r.id] != mark else { continue }
+                let started = running.removeValue(forKey: r.id)
+                if let c = r.title, CommandResult.isIgnored(c, list: ["claude"]) { agent = nil }   // Claude è uscito
+                guard started != nil || lastDone[r.id] != mark else { continue }
                 lastDone[r.id] = mark
                 changed = true
                 let (code, duration) = CommandResult.parse(message: r.message ?? "", failed: r.state == .error)
-                finished.append(CommandResult(command: r.title ?? "", exitCode: code, duration: duration))
+                finished.append(CommandResult(command: r.title ?? "", exitCode: code, duration: duration,
+                                              directory: started?.directory ?? ""))
             default:
                 break
             }

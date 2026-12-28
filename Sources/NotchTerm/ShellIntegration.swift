@@ -177,6 +177,18 @@ enum ShellIntegration {
       add-zsh-hook preexec _notchterm_preexec
       add-zsh-hook precmd _notchterm_precmd
       add-zsh-hook chpwd _notchterm_osc7
+
+      # Claude Code: gli hook che raccontano a NotchTerm cosa fa si aggiungono solo per
+      # questa esecuzione, senza toccare le impostazioni dell'utente.
+      if [[ -n "$NOTCHTERM_CLAUDE_SETTINGS" ]]; then
+        function claude {
+          if [[ -f "$NOTCHTERM_CLAUDE_SETTINGS" && " $* " != *" --settings"* && ( $# -eq 0 || "$1" == -* || "$1" == *" "* ) ]]; then
+            command claude --settings "$NOTCHTERM_CLAUDE_SETTINGS" "$@"
+          else
+            command claude "$@"
+          fi
+        }
+      fi
     fi
     """#
 
@@ -260,6 +272,18 @@ enum ShellIntegration {
       # Ultimo passo del prompt: da qui il prossimo comando è quello dell'utente.
       _notchterm_arm() { local ec=$?; _notchterm_armed=1; return $ec; }
 
+      # Claude Code: gli hook che raccontano a NotchTerm cosa fa si aggiungono solo per
+      # questa esecuzione, senza toccare le impostazioni dell'utente.
+      if [[ -n "$NOTCHTERM_CLAUDE_SETTINGS" ]]; then
+        function claude {
+          if [[ -f "$NOTCHTERM_CLAUDE_SETTINGS" && " $* " != *" --settings"* && ( $# -eq 0 || "$1" == -* || "$1" == *" "* ) ]]; then
+            command claude --settings "$NOTCHTERM_CLAUDE_SETTINGS" "$@"
+          else
+            command claude "$@"
+          fi
+        }
+      fi
+
       # Una trap DEBUG già presente (es. bash-preexec) non si sovrascrive.
       if [[ -z "$(trap -p DEBUG)" ]]; then
         trap '_notchterm_preexec' DEBUG
@@ -341,6 +365,18 @@ enum ShellIntegration {
         end
 
         __notchterm_osc7
+
+        # Claude Code: hook solo per questa esecuzione, senza toccare le impostazioni dell'utente.
+        if set -q NOTCHTERM_CLAUDE_SETTINGS
+            function claude --wraps claude
+                if test -f "$NOTCHTERM_CLAUDE_SETTINGS"; and not contains -- --settings $argv
+                    and begin; test (count $argv) -eq 0; or string match -qr '^-| ' -- $argv[1]; end
+                    command claude --settings "$NOTCHTERM_CLAUDE_SETTINGS" $argv
+                else
+                    command claude $argv
+                end
+            end
+        end
     end
     """#
 }
@@ -350,6 +386,8 @@ struct CommandResult {
     var command: String
     var exitCode: Int
     var duration: TimeInterval
+    /// Cartella in cui è partito.
+    var directory = ""
     var succeeded: Bool { exitCode == 0 }
 
     /// "45 s", "2 min 13 s", "1 h 4 min"
