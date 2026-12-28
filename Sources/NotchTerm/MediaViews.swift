@@ -353,9 +353,12 @@ final class PeekController {
         metrics = NotchMetrics.of(screen, fallbackWidth: CGFloat(config.fallbackNotchWidth))
         let sf = screen.frame
         let bodyW = max(metrics.width + 160, 380)
-        let bodyH = metrics.height + contentHeight
+        // Sotto la barra dei menu non c'è il notch da scavalcare: solo il contenuto.
+        let below = config.belowMenuBar
+        let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
+        let bodyH = below ? contentHeight + 4 : metrics.height + contentHeight
         let w = bodyW + 2 * ear
-        panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - bodyH, width: w, height: bodyH), display: false)
+        panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - bodyH, width: w, height: bodyH), display: false)
         root.frame = NSRect(x: 0, y: 0, width: w, height: bodyH)
         root.layoutSubtreeIfNeeded()
 
@@ -394,6 +397,10 @@ final class PeekController {
 
     private func collapsedPath() -> CGPath {
         let b = root.bounds
+        if config.belowMenuBar {
+            return NotchShape.path(body: CGRect(x: ear, y: b.height - 2, width: b.width - 2 * ear, height: 2),
+                                   ear: ear, radius: 20)
+        }
         let body = CGRect(x: b.midX - metrics.width / 2, y: b.height - metrics.height,
                           width: metrics.width, height: metrics.height)
         return NotchShape.path(body: body, ear: 6, radius: min(metrics.height * 0.35, 12))

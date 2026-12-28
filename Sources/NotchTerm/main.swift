@@ -54,7 +54,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         DistributedNotificationCenter.default().addObserver(forName: .init("net.sangalli.notchterm.debug-snapshot"), object: nil, queue: .main) { [weak self] n in
             let path = n.userInfo?["path"] as? String ?? "/tmp/notchterm.png"
-            MainActor.assumeIsolated { self?.controller.debugSnapshot(to: path) }
+            MainActor.assumeIsolated {
+                guard path.contains("-all") else { self?.controller.debugSnapshot(to: path); return }
+                // Tutte le finestre visibili: avvisi e indicatore compresi.
+                for w in NSApp.windows where w.isVisible {
+                    guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: "\(path)-\(Int(w.frame.width))x\(Int(w.frame.height)).png"))
+                }
+            }
         }
         #endif
         watcher = ConfigWatcher { [weak self] in self?.reloadConfig(silent: true) }

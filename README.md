@@ -240,7 +240,7 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `animation` | `{"style": "spring", "duration": 0.42, "damping": 0.82}` | `spring`, `ease`, `none`; `damping` più basso = più rimbalzo |
 | `hideOnFocusLoss` | `true` | Si chiude quando clicchi altrove |
 | `detached` | `false` | Terminale in una finestra macOS standard invece che agganciato in alto (vedi sopra) |
-| `position` | `"notch"` | `"notch"`: il pannello esce dal notch, sopra la barra dei menu; `"menubar"`: appare sotto la barra dei menu, che resta visibile |
+| `position` | `"notch"` | `"notch"`: tutto esce dal notch, sopra la barra dei menu; `"menubar"`: pannello, avvisi e indicatore dei comandi compaiono sotto la barra dei menu, che resta visibile |
 | `screen` | `"notch"` | Schermo: `"notch"` (quello col notch), `"main"`, `"mouse"` o uno preciso, `"display:<nome>"` (anche dal menu nella barra → Schermo) |
 | `shell`, `shellArgs` | `$SHELL`, `["-l"]` | Shell da avviare |
 | `workingDirectory` | `"~"` | Cartella iniziale |

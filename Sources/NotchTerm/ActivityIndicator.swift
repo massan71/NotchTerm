@@ -180,10 +180,13 @@ final class ActivityIndicatorController {
         let screen = NotchMetrics.targetScreen(config)
         metrics = NotchMetrics.of(screen, fallbackWidth: CGFloat(config.fallbackNotchWidth))
         let sf = screen.frame
-        let bodyW = metrics.width + 2 * side
-        let h = metrics.height
+        // Sotto la barra dei menu le due ali si uniscono: in mezzo non c'è il notch.
+        let below = config.belowMenuBar
+        let topInset = below ? NotchMetrics.menuBarHeight(screen) : 0
+        let bodyW = (below ? 0 : metrics.width) + 2 * side
+        let h = below ? 26 : metrics.height
         let w = bodyW + 2 * ear
-        panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - h, width: w, height: h), display: false)
+        panel.setFrame(NSRect(x: sf.midX - w / 2, y: sf.maxY - topInset - h, width: w, height: h), display: false)
         root.frame = NSRect(x: 0, y: 0, width: w, height: h)
         root.layoutSubtreeIfNeeded()
 
@@ -217,6 +220,10 @@ final class ActivityIndicatorController {
 
     private func collapsedPath() -> CGPath {
         let b = root.bounds
+        if config.belowMenuBar {
+            return NotchShape.path(body: CGRect(x: ear, y: b.height - 2, width: b.width - 2 * ear, height: 2),
+                                   ear: ear, radius: min(b.height * 0.35, 12))
+        }
         let body = CGRect(x: b.midX - metrics.width / 2, y: 0, width: metrics.width, height: b.height)
         return NotchShape.path(body: body, ear: ear, radius: min(b.height * 0.35, 12))
     }
