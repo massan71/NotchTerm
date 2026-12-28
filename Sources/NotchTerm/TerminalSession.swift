@@ -4,7 +4,7 @@ import SwiftTerm
 
 /// Una scheda: una vista terminale con la sua shell.
 final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
-    let view: LocalProcessTerminalView
+    let view: BlockTerminalView
     private(set) var shellTitle = ""
     private(set) var cwd = ""
 
@@ -14,17 +14,36 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     /// Un comando è partito o è finito.
     var onActivityChange: ((TerminalSession) -> Void)?
 
-    /// Comando in esecuzione (dagli hook della shell), se c'è.
-    private(set) var runningCommand: String?
+    /// Comandi in esecuzione (dagli hook della shell). Fuori da tmux è al massimo uno;
+    /// dentro tmux uno per riquadro.
+    private var running: [String: (command: String, since: Date)] = [:]
+    /// Ultimo esito già visto per ogni id: gli avvisi arrivano come stato, non come evento.
+    private var lastDone: [String: String] = [:]
+    private var oldestRunning: (command: String, since: Date)? { running.values.min { $0.since < $1.since } }
+    /// Comando in esecuzione da più tempo, se c'è.
+    var runningCommand: String? { oldestRunning?.command }
     /// Da quando è in esecuzione.
-    private(set) var runningSince: Date?
+    var runningSince: Date? { oldestRunning?.since }
+    /// Sessione tmux della scheda, se ne usa una.
+    var tmux: TmuxTarget?
+    private var startedAt = Date.distantPast
+    /// tmux si è chiuso appena partito: qualcosa non va, meglio una shell normale.
+    var tmuxFailed: Bool { tmux != nil && Date().timeIntervalSince(startedAt) < 1.5 }
+
+    /// Esito dei blocchi, per id (vedi CommandBlock.id).
+    private(set) var blockStatus: [Int: BlockStatus] = [:]
+    /// Blocchi visti all'ultimo aggiornamento, per ritrovarli quando cambia la larghezza.
+    private var knownBlocks: [Int] = []
+    private var columns = 0
+    /// I blocchi sono cambiati (comando finito, larghezza diversa).
+    var onBlocksChange: ((TerminalSession) -> Void)?
     /// Ultimo comando terminato (per "spiega l'errore").
     private(set) var lastResult: CommandResult?
     /// Esito non ancora visto (scheda in secondo piano): "✓" o "✗".
     var badge: String?
 
-    init(frame: NSRect) {
-        view = LocalProcessTerminalView(frame: frame)
+    init(frame: NSRect, scrollback: Int = 5000) {
+        view = BlockTerminalView(frame: frame, font: nil, options: TerminalOptions(scrollback: max(0, scrollback)))
         super.init()
         view.wantsLayer = true
         view.processDelegate = self
@@ -41,12 +60,9 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         env.append("COLORTERM=truecolor")
         if !env.contains(where: { $0.hasPrefix("LANG=") }) { env.append("LANG=en_US.UTF-8") }
         for (k, v) in config.env { env.append("\(k)=\(v)") }
-        var args = config.shellArgs
-        if config.shellIntegration {
-            let launch = ShellIntegration.prepare(shell: shell, args: args)
-            args = launch.args
-            env += launch.env
-        }
+        let launch = config.shellIntegration
+            ? ShellIntegration.prepare(shell: shell, args: config.shellArgs)
+            : ShellIntegration.Launch(args: config.shellArgs, env: [])
 
         var dir = directory ?? (config.workingDirectory as NSString).expandingTildeInPath
         var isDir: ObjCBool = false
@@ -55,13 +71,31 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         }
         cwd = dir
         shellTitle = ""
-        if runningCommand != nil {
-            runningCommand = nil
-            runningSince = nil
+        startedAt = Date()
+        blockStatus = [:]
+        knownBlocks = []
+        lastDone = [:]
+        if !running.isEmpty {
+            running = [:]
             onActivityChange?(self)
         }
-        view.startProcess(executable: shell, args: args, environment: env,
-                          execName: nil, currentDirectory: dir)
+        if let target = tmux, let bin = Tmux.binary(config.tmux.path) {
+            // Shell e integrazione le avvia il server tmux, secondo la sua configurazione.
+            if target.socket == Tmux.socket {
+                let conf = Tmux.configuration(shell: shell, launch: launch, env: config.env,
+                                              statusLine: config.tmux.statusLine)
+                try? FileManager.default.createDirectory(at: Tmux.configURL.deletingLastPathComponent(),
+                                                         withIntermediateDirectories: true)
+                try? conf.write(to: Tmux.configURL, atomically: true, encoding: .utf8)
+            }
+            view.startProcess(executable: bin,
+                              args: Tmux.attachArguments(target, directory: dir, config: Tmux.configURL),
+                              environment: env, execName: nil, currentDirectory: dir)
+        } else {
+            tmux = nil
+            view.startProcess(executable: shell, args: launch.args, environment: env + launch.env,
+                              execName: nil, currentDirectory: dir)
+        }
         onChange?(self)
     }
 
@@ -69,10 +103,52 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         if isRunning { view.process?.terminate() }
     }
 
+    /// Chiude la shell per davvero: per una scheda in tmux chiude la sua sessione.
+    /// Le sessioni dell'utente (altro server) si lasciano e basta.
+    func endShell(tmuxPath: String) {
+        if let target = tmux, target.socket == Tmux.socket, let bin = Tmux.binary(tmuxPath) {
+            Tmux.kill(bin, target)
+        }
+        terminate()
+    }
+
+    // MARK: Blocchi dei comandi
+
+    /// I blocchi della scheda; tiene aggiornato l'elenco che serve quando cambia la larghezza.
+    func blocks() -> [CommandBlock] {
+        let b = view.commandBlocks()
+        if !b.isEmpty {
+            knownBlocks = b.map(\.id)
+            let ids = Set(knownBlocks)
+            blockStatus = blockStatus.filter { ids.contains($0.key) }
+        }
+        return b
+    }
+
+    /// Associa l'esito al blocco del comando: l'ultimo senza esito che lo contiene.
+    private func recordBlock(_ r: CommandResult) {
+        let all = blocks()
+        let open = all.filter { blockStatus[$0.id] == nil }
+        let first = r.command.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let key = String(first.prefix(60))
+        guard let b = open.last(where: { !key.isEmpty && view.input(of: $0).contains(key) })
+                ?? open.last(where: { $0.outputRow != nil }) else { return }
+        blockStatus[b.id] = BlockStatus(command: r.command, exitCode: r.exitCode, duration: r.duration)
+        onBlocksChange?(self)
+    }
+
+    /// Output dell'ultimo comando con questo esito, limitato alle ultime `count` righe.
+    func output(of r: CommandResult, lines count: Int) -> String? {
+        let status = BlockStatus(command: r.command, exitCode: r.exitCode, duration: r.duration)
+        guard let b = blocks().last(where: { blockStatus[$0.id] == status }) else { return nil }
+        return Self.compactSpaces(view.output(of: b).components(separatedBy: "\n").suffix(count).joined(separator: "\n"))
+    }
+
     /// Cartella corrente reale della shell, letta dal kernel: funziona anche
     /// se la shell non invia le sequenze OSC 7.
     func refreshDirectory() {
-        guard isRunning, let pid = view.process?.shellPid, pid > 0 else { return }
+        // In tmux il processo è il client: la cartella la segnala la shell (OSC 7).
+        guard tmux == nil, isRunning, let pid = view.process?.shellPid, pid > 0 else { return }
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return }
@@ -141,7 +217,19 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
 
     // MARK: LocalProcessTerminalViewDelegate
 
-    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {
+        guard newCols != columns else { return }
+        columns = newCols
+        // Le righe si sono ridistribuite: l'ordine dei blocchi però è lo stesso, contando dal fondo.
+        let old = knownBlocks, status = blockStatus
+        guard !old.isEmpty else { return }
+        let new = view.commandBlocks().map(\.id)
+        guard !new.isEmpty else { return }
+        blockStatus = Dictionary(zip(old.reversed(), new.reversed()).compactMap { o, n in status[o].map { (n, $0) } },
+                                 uniquingKeysWith: { a, _ in a })
+        knownBlocks = new
+        onBlocksChange?(self)
+    }
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         shellTitle = title
@@ -154,27 +242,40 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         onChange?(self)
     }
 
-    /// Gli hook zsh riportano lo stato con OSC 7501 (vedi ShellIntegration).
+    /// Gli hook della shell riportano lo stato con OSC 7501 (vedi ShellIntegration).
+    /// `records` è lo stato attuale di tutti gli id, non solo di quello cambiato.
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
-        guard let r = records.first(where: { $0.id == ShellIntegration.recordID }) else { return }
-        switch r.state {
-        case .working:
-            runningCommand = r.title ?? ""
-            runningSince = Date()
-            onActivityChange?(self)
-        case .done, .error:
-            // Si avvisa solo nel passaggio da "in esecuzione" a "terminato".
-            guard runningCommand != nil else { return }
-            runningCommand = nil
-            runningSince = nil
-            let (code, duration) = CommandResult.parse(message: r.message ?? "", failed: r.state == .error)
-            let result = CommandResult(command: r.title ?? "", exitCode: code, duration: duration)
-            lastResult = result
-            onCommandFinished?(self, result)
-            onActivityChange?(self)
-        default:
-            break
+        let ours = records.filter { $0.id == ShellIntegration.recordID || $0.id.hasPrefix(ShellIntegration.recordID + "-") }
+        var changed = false
+        var finished: [CommandResult] = []
+        for r in ours {
+            switch r.state {
+            case .working:
+                let cmd = r.title ?? ""
+                if running[r.id]?.command != cmd {
+                    running[r.id] = (cmd, Date())
+                    changed = true
+                }
+            case .done, .error:
+                let mark = (r.title ?? "") + "\u{0}" + (r.message ?? "")
+                // I comandi rapidissimi si vedono direttamente finiti.
+                guard running.removeValue(forKey: r.id) != nil || lastDone[r.id] != mark else { continue }
+                lastDone[r.id] = mark
+                changed = true
+                let (code, duration) = CommandResult.parse(message: r.message ?? "", failed: r.state == .error)
+                finished.append(CommandResult(command: r.title ?? "", exitCode: code, duration: duration))
+            default:
+                break
+            }
         }
+        let alive = Set(ours.map(\.id))
+        for id in running.keys where !alive.contains(id) { running[id] = nil; changed = true }
+        for result in finished {
+            lastResult = result
+            recordBlock(result)
+            onCommandFinished?(self, result)
+        }
+        if changed { onActivityChange?(self) }
     }
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {

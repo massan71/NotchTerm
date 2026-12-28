@@ -367,9 +367,9 @@ private struct GeneralTab: View {
             }
             Section("Comportamento") {
                 Picker("Schermo", selection: $model.config.screen) {
-                    Text("Con il notch").tag("notch")
-                    Text("Principale").tag("main")
-                    Text("Sotto il mouse").tag("mouse")
+                    ForEach(NotchMetrics.screenChoices(current: model.config.screen), id: \.value) { c in
+                        Text(c.label).tag(c.value)
+                    }
                 }
                 Toggle("Nascondi quando clicchi altrove", isOn: $model.config.hideOnFocusLoss)
                 Toggle("Mostra titolo e schede accanto al notch", isOn: $model.config.showHeader)
@@ -547,6 +547,30 @@ private struct ShellTab: View {
                 Text("Comandi")
             } footer: {
                 Text("A terminale chiuso il notch mostra il tempo trascorso finché il comando gira, poi l'esito; se il terminale è aperto su un'altra scheda, la scheda mostra ✓ o ✗. Editor, pager e ssh sono esclusi (\"commandNotify.ignore\" in config.json). Serve l'integrazione con la shell: vale per le schede aperte da quel momento.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Raggruppa ogni comando con il suo output", isOn: $model.config.commandBlocks)
+                Stepper(value: $model.config.scrollback, in: 500...50_000, step: 500) {
+                    Text("Righe di cronologia: \(model.config.scrollback)")
+                }
+            } header: {
+                Text("Blocchi")
+            } footer: {
+                Text("⌘↑ e ⌘↓ passano da un comando all'altro, ⌘⇧C copia l'output, ⌘⇧E lo spiega. Un clic sulla barretta a sinistra apre il menu del blocco.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Apri le nuove schede in tmux", isOn: $model.config.tmux.enabled)
+                    .disabled(Tmux.binary(model.config.tmux.path) == nil)
+                Toggle("Mostra la barra di stato di tmux", isOn: $model.config.tmux.statusLine)
+                    .disabled(!model.config.tmux.enabled)
+            } header: {
+                Text("tmux")
+            } footer: {
+                Text(Tmux.binary(model.config.tmux.path) == nil
+                     ? "tmux non è installato: aggiungilo con «brew install tmux»."
+                     : "Le shell restano vive anche chiudendo NotchTerm e si ritrovano alla riapertura. ⌘W chiude la sessione, ⌃B D la lascia attiva: la riprendi dal menu nella barra → Sessioni tmux.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

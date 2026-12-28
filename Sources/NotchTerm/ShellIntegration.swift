@@ -12,7 +12,7 @@ import Foundation
 /// - fish: si aggiunge una cartella a XDG_DATA_DIRS, così fish carica da solo
 ///   lo script in `fish/vendor_conf.d`; lo script poi la toglie.
 enum ShellIntegration {
-    /// Id del record OSC 7501 usato dagli hook.
+    /// Id del record OSC 7501 usato dagli hook; dentro tmux ha in coda il riquadro ("notchterm-3").
     static let recordID = "notchterm"
 
     enum Kind: String { case zsh, bash, fish }
@@ -125,10 +125,23 @@ enum ShellIntegration {
 
       _notchterm_b64() { printf '%s' "$1" | /usr/bin/base64 | /usr/bin/tr -d '\n' }
 
+      # Dentro tmux le sequenze per NotchTerm vanno "incartate" perché tmux le lasci
+      # passare, e ogni riquadro ha il suo id.
+      _notchterm_emit() {
+        if [[ -n "$TMUX" ]]; then
+          printf '\ePtmux;\e\e]%s\a\e\\' "$1"
+        else
+          printf '\e]%s\a' "$1"
+        fi
+      }
+      _notchterm_id="notchterm${TMUX_PANE/\%/-}"
+
+      # OSC 133: C = inizia l'output, D = finito, A = inizia il prompt (blocchi dei comandi).
       _notchterm_preexec() {
         _notchterm_start=$EPOCHREALTIME
         _notchterm_cmd="${1[1,120]}"
-        printf '\e]7501;id=notchterm:state=working:title=%s\a' "$(_notchterm_b64 "$_notchterm_cmd")"
+        _notchterm_emit "7501;id=${_notchterm_id}:state=working:title=$(_notchterm_b64 "$_notchterm_cmd")"
+        printf '\e]133;C\a'
       }
 
       # OSC 7: cartella corrente (titoli delle schede, link relativi, nuove schede).
@@ -136,19 +149,30 @@ enum ShellIntegration {
         local p=${PWD//\%/%25}
         p=${p// /%20}
         printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$p"
+        [[ -n "$TMUX" ]] && _notchterm_emit "7;file://${HOST:-localhost}$p"
       }
 
       _notchterm_precmd() {
         local ec=$?
         _notchterm_osc7
-        [[ -z "$_notchterm_start" ]] && return
-        local dur=$(( EPOCHREALTIME - _notchterm_start ))
-        local st=done
-        (( ec != 0 )) && st=error
-        printf '\e]7501;id=notchterm:state=%s:title=%s:msg=%s\a' "$st" \
-          "$(_notchterm_b64 "$_notchterm_cmd")" "$(_notchterm_b64 "$ec $dur")"
-        unset _notchterm_start _notchterm_cmd
+        if [[ -n "$_notchterm_start" ]]; then
+          local dur=$(( EPOCHREALTIME - _notchterm_start ))
+          local st=done
+          (( ec != 0 )) && st=error
+          printf '\e]133;D;%s\a' "$ec"
+          _notchterm_emit "7501;id=${_notchterm_id}:state=${st}:title=$(_notchterm_b64 "$_notchterm_cmd"):msg=$(_notchterm_b64 "$ec $dur")"
+          unset _notchterm_start _notchterm_cmd
+        fi
+        printf '\e]133;A\a'
+        # Per tmux il segno va ripetuto a prompt scritto: zsh ripulisce la riga e lui lo dimentica.
+        # Ci si aggancia al primo prompt, dopo i file dell'utente e i temi.
+        if [[ -n "$TMUX" && -z "$_notchterm_zle" ]]; then
+          _notchterm_zle=1
+          autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _notchterm_line_init
+        fi
       }
+
+      _notchterm_line_init() { printf '\e]133;A\a' }
 
       add-zsh-hook preexec _notchterm_preexec
       add-zsh-hook precmd _notchterm_precmd
@@ -190,7 +214,18 @@ enum ShellIntegration {
         local p=${PWD//\%/%25}
         p=${p// /%20}
         printf '\033]7;file://%s%s\a' "${HOSTNAME:-localhost}" "$p"
+        [[ -n "$TMUX" ]] && _notchterm_emit "7;file://${HOSTNAME:-localhost}$p"
       }
+
+      # Dentro tmux le sequenze per NotchTerm vanno "incartate" perché tmux le lasci passare.
+      _notchterm_emit() {
+        if [[ -n "$TMUX" ]]; then
+          printf '\033Ptmux;\033\033]%s\a\033\\' "$1"
+        else
+          printf '\033]%s\a' "$1"
+        fi
+      }
+      _notchterm_id="notchterm${TMUX_PANE/\%/-}"
 
       _notchterm_preexec() {
         [[ -n "$_notchterm_armed" && -z "$COMP_LINE" ]] || return 0
@@ -199,7 +234,8 @@ enum ShellIntegration {
         _notchterm_now
         _notchterm_start=$_notchterm_t
         _notchterm_cmd=${BASH_COMMAND:0:120}
-        printf '\033]7501;id=notchterm:state=working:title=%s\a' "$(_notchterm_b64 "$_notchterm_cmd")"
+        _notchterm_emit "7501;id=${_notchterm_id}:state=working:title=$(_notchterm_b64 "$_notchterm_cmd")"
+        printf '\033]133;C\a'
         return 0
       }
 
@@ -213,10 +249,11 @@ enum ShellIntegration {
           (( ec != 0 )) && st=error
           local secs
           secs=$(printf '%d.%06d' $(( d / 1000000 )) $(( d % 1000000 )))
-          printf '\033]7501;id=notchterm:state=%s:title=%s:msg=%s\a' "$st" \
-            "$(_notchterm_b64 "$_notchterm_cmd")" "$(_notchterm_b64 "$ec $secs")"
+          printf '\033]133;D;%s\a' "$ec"
+          _notchterm_emit "7501;id=${_notchterm_id}:state=${st}:title=$(_notchterm_b64 "$_notchterm_cmd"):msg=$(_notchterm_b64 "$ec $secs")"
           _notchterm_start=
         fi
+        printf '\033]133;A\a'
         return $ec
       }
 
@@ -260,16 +297,37 @@ enum ShellIntegration {
             printf '%s' $argv[1] | /usr/bin/base64 | /usr/bin/tr -d '\n'
         end
 
+        # Dentro tmux le sequenze per NotchTerm vanno "incartate" perché tmux le lasci passare.
+        function __notchterm_emit
+            if set -q TMUX
+                printf '\ePtmux;\e\e]%s\a\e\\' $argv[1]
+            else
+                printf '\e]%s\a' $argv[1]
+            end
+        end
+        set -g __notchterm_id notchterm(string replace '%' '-' -- "$TMUX_PANE")
+
+        # OSC 133 (blocchi dei comandi): fish 4 lo emette da solo, le versioni prima no.
+        if string match -qr '^[0-3]\.' -- $version
+            function __notchterm_prompt --on-event fish_prompt
+                printf '\e]133;A\a'
+            end
+            function __notchterm_output --on-event fish_preexec
+                printf '\e]133;C\a'
+            end
+        end
+
         function __notchterm_osc7 --on-variable PWD
             set -l p (string replace -a '%' '%25' -- $PWD)
             set p (string replace -a ' ' '%20' -- $p)
             printf '\e]7;file://%s%s\a' $hostname $p
+            set -q TMUX; and __notchterm_emit "7;file://$hostname$p"
         end
 
         function __notchterm_preexec --on-event fish_preexec
             set -l line (string split -m1 \n -- $argv[1])
             set -g __notchterm_cmd (string sub -l 120 -- $line[1])
-            printf '\e]7501;id=notchterm:state=working:title=%s\a' (__notchterm_b64 "$__notchterm_cmd")
+            __notchterm_emit "7501;id=$__notchterm_id:state=working:title="(__notchterm_b64 "$__notchterm_cmd")
         end
 
         function __notchterm_postexec --on-event fish_postexec
@@ -278,8 +336,7 @@ enum ShellIntegration {
             set -l st done
             test $ec -ne 0; and set st error
             set -l dur (math -s3 "$CMD_DURATION / 1000")
-            printf '\e]7501;id=notchterm:state=%s:title=%s:msg=%s\a' $st \
-                (__notchterm_b64 "$__notchterm_cmd") (__notchterm_b64 "$ec $dur")
+            __notchterm_emit "7501;id=$__notchterm_id:state=$st:title="(__notchterm_b64 "$__notchterm_cmd")":msg="(__notchterm_b64 "$ec $dur")
             set -e __notchterm_cmd
         end
 

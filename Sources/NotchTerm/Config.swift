@@ -58,6 +58,16 @@ struct Config: Codable, Equatable {
                                 "top", "htop", "btop", "ssh", "mosh", "tmux", "screen", "watch", "claude"]
     }
 
+    /// Schede dentro tmux: le shell restano vive anche chiudendo NotchTerm.
+    struct Tmux: Codable, Equatable {
+        /// Le nuove schede si aprono in una sessione tmux.
+        var enabled: Bool = false
+        /// Percorso di tmux; vuoto = lo si cerca nei posti soliti (Homebrew, MacPorts).
+        var path: String = ""
+        /// Mostra la barra di stato di tmux in fondo.
+        var statusLine: Bool = false
+    }
+
     /// Barra dei parametri vitali in fondo al terminale.
     struct StatusBar: Codable, Equatable {
         var enabled: Bool = true
@@ -136,6 +146,11 @@ struct Config: Codable, Equatable {
     var commandNotify: CommandNotify = CommandNotify()
     var ai: AI = AI()
     var statusBar: StatusBar = StatusBar()
+    var tmux: Tmux = Tmux()
+    /// Barrette a sinistra che raggruppano ogni comando con il suo output.
+    var commandBlocks: Bool = true
+    /// Righe di cronologia conservate per scheda (vale per le nuove schede).
+    var scrollback: Int = 5000
     var notchZone: NotchZone = NotchZone()
     /// Integrazione con zsh, bash e fish: serve all'avviso a fine comando,
     /// all'indicatore nel notch e alla cartella corrente delle schede.
@@ -151,7 +166,8 @@ struct Config: Codable, Equatable {
     /// Terminale staccato in una finestra macOS standard (barra del titolo con i semafori,
     /// si sposta e ridimensiona come le altre finestre; posizione e misura le ricorda il sistema).
     var detached: Bool = false
-    /// Su quale schermo aprire: "notch" (quello col notch, se c'è), "main", "mouse".
+    /// Su quale schermo aprire: "notch" (quello col notch, se c'è), "main", "mouse"
+    /// oppure uno preciso: "display:<nome>" (se non è collegato vale "notch").
     var screen: String = "notch"
     /// Mostra il titolo/cartella corrente accanto al notch.
     var showHeader: Bool = true

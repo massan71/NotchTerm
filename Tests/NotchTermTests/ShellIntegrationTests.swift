@@ -105,6 +105,9 @@ import Testing
         #expect(recs.contains(Record(state: "done", title: "true", exitCode: 0)), "\(shell): \(recs)")
         #expect(recs.contains(Record(state: "error", title: "false", exitCode: 1)), "\(shell): \(recs)")
         #expect(out.contains("\u{1B}]7;file://") && out.contains("/usr\u{07}"), "\(shell): manca OSC 7")
+        for mark in ["A", "C", "D"] {
+            #expect(out.contains("\u{1B}]133;\(mark)"), "\(shell): manca OSC 133;\(mark)")
+        }
     }
 
     private func run(_ shell: String, args: [String], input: String, pty: Bool = false) throws -> String {

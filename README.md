@@ -112,6 +112,41 @@ Con altre shell basta emettere a fine comando la sequenza
 `ESC ] 7501 ; id=notchterm : state=done|error : title=<comando in base64> : msg=<"codice durata" in base64> BEL`
 (e `state=working` all'inizio).
 
+## Blocchi dei comandi
+
+Ogni comando è raggruppato con il suo output da una **barretta a sinistra**: verde se è riuscito, rossa se è
+fallito, grigia mentre gira. Passandoci sopra si leggono comando, esito e durata; un clic apre il menu del
+blocco: copia l'output, copia il comando, riscrivilo nel prompt, spiegalo con l'AI.
+
+| Scorciatoia | Azione |
+|---|---|
+| ⌘↑ / ⌘↓ | Comando precedente / successivo |
+| ⌘⇧C | Copia l'output del blocco scelto (o dell'ultimo comando) |
+| ⌘⇧E | Spiega il blocco scelto con l'AI |
+
+Esc, o qualunque tasto scritto, torna al prompt. I blocchi usano i segni standard OSC 133 emessi
+dall'integrazione con zsh, bash e fish; si nascondono con `"commandBlocks": false`.
+
+## Selettore di file
+
+**⌘O** apre l'elenco della cartella corrente: scrivi per cercare anche nelle sottocartelle, ↑ ↓ per muoverti,
+→ entra in una cartella, ← torna su, Invio inserisce il percorso nel prompt, già pronto per la shell.
+
+## tmux
+
+Con **Impostazioni → Shell → Apri le nuove schede in tmux** (o `"tmux": {"enabled": true}`) ogni nuova scheda è
+una sessione tmux: chiudendo o aggiornando NotchTerm le shell e i comandi in corso **continuano**, e alla
+riapertura le schede si ricollegano. Serve tmux 3.3 o successivo (`brew install tmux`).
+
+- **⌘W** o `exit` chiudono la sessione; **⌃B D** la lascia attiva in background.
+- Menu nella barra → **Sessioni tmux** apre in una scheda le sessioni senza scheda e quelle che hai già nel tuo tmux.
+- Avviso a fine comando, indicatore nel notch, cartella corrente e ⌘↑ / ⌘↓ funzionano anche dentro tmux, in ogni
+  riquadro. Le barrette dei blocchi e ⌘⇧C no: lì la cronologia la tiene tmux.
+- NotchTerm usa un suo server (`tmux -L notchterm`), quindi le tue sessioni non vengono toccate. Il tuo
+  `~/.tmux.conf` viene letto comunque; `"statusLine": true` mostra la barra di stato di tmux.
+
+Nelle sessioni aperte da te (`tmux` scritto a mano) l'integrazione con la shell non è attiva.
+
 ## Parametri vitali
 
 In fondo al terminale una barra sottile mostra **CPU**, **memoria** in uso e **temperatura** della CPU, con
@@ -206,7 +241,7 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `hideOnFocusLoss` | `true` | Si chiude quando clicchi altrove |
 | `detached` | `false` | Terminale in una finestra macOS standard invece che agganciato in alto (vedi sopra) |
 | `position` | `"notch"` | `"notch"`: il pannello esce dal notch, sopra la barra dei menu; `"menubar"`: appare sotto la barra dei menu, che resta visibile |
-| `screen` | `"notch"` | `notch`, `main`, `mouse` |
+| `screen` | `"notch"` | Schermo: `"notch"` (quello col notch), `"main"`, `"mouse"` o uno preciso, `"display:<nome>"` (anche dal menu nella barra → Schermo) |
 | `shell`, `shellArgs` | `$SHELL`, `["-l"]` | Shell da avviare |
 | `workingDirectory` | `"~"` | Cartella iniziale |
 | `env` | `{}` | Variabili d'ambiente aggiuntive |
@@ -219,6 +254,9 @@ Si ricarica **da solo al salvataggio**. Basta scrivere le chiavi da cambiare, pe
 | `notchZone` | `{"hoverToOpen": true, "hoverDelay": 0.3, "clickToOpen": true, "dropFiles": true}` | Il notch a terminale chiuso |
 | `commandNotify` | `{"enabled": true, "minDuration": 10, "notifyOnSuccess": true, "liveIndicator": true, "liveIndicatorDelay": 3, "ignore": ["vim", "less", "ssh", …]}` | Indicatore dei comandi in corso e avviso a fine comando |
 | `ai` | `{"enabled": true, "provider": "claude", "model": "", "baseURL": "", "contextLines": 60}` | Assistente AI (`model`/`baseURL` vuoti = predefiniti del fornitore) |
+| `commandBlocks` | `true` | Barrette che raggruppano ogni comando con il suo output |
+| `scrollback` | `5000` | Righe di cronologia per scheda (vale per le nuove schede) |
+| `tmux` | `{"enabled": false, "path": "", "statusLine": false}` | Nuove schede dentro tmux (`path` vuoto = lo cerca da solo) |
 | `statusBar` | `{"enabled": true, "items": ["cpu", "ram", "temp"], "interval": 2}` | Barra dei parametri vitali (voci: cpu, ram, temp, battery, net, disk, load) |
 | `shellIntegration` | `true` | Integrazione zsh, bash e fish (serve a indicatore, avviso e cartella corrente) |
 | `restoreTabs` | `true` | All'avvio riapre le schede nelle loro cartelle |
@@ -261,7 +299,7 @@ All'avvio NotchTerm riapre le schede della volta precedente, ognuna nella sua ca
 
 ## Altre scorciatoie dentro il terminale
 
-⌘F cerca nello storico (⌘G / ⌘⇧G successivo / precedente, Esc chiude) · ⌘I chiedi un comando all'AI ·
+⌘F cerca nello storico (⌘G / ⌘⇧G successivo / precedente, Esc chiude) · ⌘O scegli un file · ⌘↑ ⌘↓ comando precedente / successivo · ⌘⇧C copia l'output · ⌘I chiedi un comando all'AI ·
 ⌘⇧E spiega selezione o ultimo errore · ⌘J chat con l'AI · ⌘C copia · ⌘V incolla · ⌘A seleziona tutto · ⌘K pulisci · ⌘+ / ⌘− / ⌘0 dimensione testo · ⌘, impostazioni
 
 ## Aprire da script
@@ -283,6 +321,9 @@ Sostituisci `toggle` con `newtab` per una nuova scheda, `settings` per le impost
 - `Sources/NotchTerm/ShellIntegration.swift` — hook zsh, bash e fish: inizio/fine comando e cartella corrente
 - `Sources/NotchTerm/ActivityIndicator.swift` — indicatore nel notch dei comandi in corso
 - `Sources/NotchTerm/SystemStats.swift`, `StatusBar.swift` — parametri vitali e barra in fondo al terminale
+- `Sources/NotchTerm/CommandBlocks.swift` — blocchi dei comandi: lettura dal terminale e barrette
+- `Sources/NotchTerm/Tmux.swift` — server, sessioni e comandi tmux
+- `Sources/NotchTerm/FilePicker.swift` — selettore di file (⌘O)
 - `Sources/NotchTerm/TabStore.swift` — schede salvate e ripristinate all'avvio
 - `Sources/NotchTerm/AI.swift` — fornitori, Portachiavi, client in streaming (Claude e compatibili OpenAI), prompt
 - `Sources/NotchTerm/AIOverlay.swift` — contenuto della finestra dell'assistente (chat, comandi, spiegazioni)

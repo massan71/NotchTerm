@@ -224,6 +224,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         themeItem.submenu = themes
         menu.addItem(themeItem)
 
+        let screenItem = NSMenuItem(title: "Schermo", action: nil, keyEquivalent: "")
+        let screens = NSMenu()
+        for (value, label) in NotchMetrics.screenChoices(current: cfg.screen) {
+            let it = NSMenuItem(title: label, action: #selector(pickScreen(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = value
+            it.state = cfg.screen == value ? .on : .off
+            screens.addItem(it)
+        }
+        screenItem.submenu = screens
+        menu.addItem(screenItem)
+
+        let tmuxSessions = controller.availableTmuxSessions()
+        if !tmuxSessions.isEmpty {
+            let tmuxItem = NSMenuItem(title: "Sessioni tmux", action: nil, keyEquivalent: "")
+            let list = NSMenu()
+            for s in tmuxSessions {
+                let windows = s.windows == 1 ? "1 finestra" : "\(s.windows) finestre"
+                list.addItem(BlockMenuItem(title: "\(s.target.session)  (\(windows)\(s.attached ? ", in uso" : ""))") { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        self?.controller.newTab(directory: nil, tmux: s.target)
+                        self?.controller.open()
+                    }
+                })
+            }
+            tmuxItem.submenu = list
+            menu.addItem(tmuxItem)
+        }
+
         menu.addItem(.separator())
         add(menu, "Impostazioni…", #selector(openSettings), ",")
         add(menu, "Apri config.json", #selector(openConfigAction), "")
@@ -254,6 +283,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.controller.newTab(directory: nil)
             self.controller.open()
         }
+    }
+
+    @objc private func pickScreen(_ sender: NSMenuItem) {
+        ConfigStore.set("screen", sender.representedObject as! String)
+        reloadConfig(silent: true)
     }
 
     @objc private func pickTheme(_ sender: NSMenuItem) {

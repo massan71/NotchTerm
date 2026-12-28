@@ -66,6 +66,28 @@ extension NotchMetrics {
         max(screen.frame.maxY - screen.visibleFrame.maxY, screen.safeAreaInsets.top)
     }
 
+    static let displayPrefix = "display:"
+
+    /// Nome dello schermo in "display:<nome>", o nil per le altre opzioni.
+    static func displayName(_ option: String) -> String? {
+        guard option.lowercased().hasPrefix(displayPrefix) else { return nil }
+        let name = option.dropFirst(displayPrefix.count).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// Voci per scegliere lo schermo: (valore di "screen", testo). Uno schermo scelto
+    /// ma scollegato resta in elenco, così non si perde la scelta.
+    static func screenChoices(current: String) -> [(value: String, label: String)] {
+        var out = [("notch", "Con il notch"), ("main", "Principale"), ("mouse", "Sotto il mouse")]
+        var names: [String] = []
+        for s in NSScreen.screens where !names.contains(s.localizedName) { names.append(s.localizedName) }
+        out += names.map { (displayPrefix + $0, $0) }
+        if let name = displayName(current), !out.contains(where: { $0.0 == current }) {
+            out.append((current, name + " (non collegato)"))
+        }
+        return out
+    }
+
     /// Lo schermo su cui mostrare il pannello secondo l'opzione "screen".
     static func targetScreen(_ config: Config) -> NSScreen {
         switch config.screen.lowercased() {
@@ -75,6 +97,10 @@ extension NotchMetrics {
         case "main":
             return NSScreen.screens[0]
         default:
+            if let name = displayName(config.screen),
+               let s = NSScreen.screens.first(where: { $0.localizedName.caseInsensitiveCompare(name) == .orderedSame }) {
+                return s
+            }
             return NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens[0]
         }
     }

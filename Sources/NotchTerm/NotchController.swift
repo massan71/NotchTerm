@@ -190,6 +190,15 @@ final class NotchController: NSObject {
     private let statusBar = StatusBarView(frame: .zero)
     private let systemStats = SystemStats()
     private var statsTimer: Timer?
+
+    /// Blocchi dei comandi: barrette a sinistra, velo sul blocco scelto e selezione.
+    private let gutter = BlockGutterView(frame: .zero)
+    private let blockHighlight = BlockHighlightView(frame: .zero)
+    private var selectedBlock: Int?
+    private var blocksRefreshPending = false
+
+    /// Selettore di file (⌘O).
+    private let filePicker = FilePickerView(frame: .zero)
     private static let statusBarHeight: CGFloat = 16
 
     /// Ridimensionamento a mano: bordo inferiore e angoli in basso.
@@ -291,6 +300,12 @@ final class NotchController: NSObject {
         root.onBackgroundMouseDown = { [weak self] event in self?.headerMouseDown(event) ?? false }
         root.addSubview(mediaView)
         root.addSubview(statusBar)
+        blockHighlight.wantsLayer = true
+        blockHighlight.layer?.cornerRadius = 5
+        gutter.onClick = { [weak self] id, event in self?.gutterClicked(id, event) }
+        filePicker.isHidden = true
+        filePicker.onClose = { [weak self] in self?.closeFilePicker() }
+        filePicker.onPick = { [weak self] path in self?.insertPath(path) }
         setUpAIWindow()
         aiOverlay.onClose = { [weak self] in self?.closeAI() }
         aiOverlay.onResize = { [weak self] in self?.layoutAI() }
@@ -310,6 +325,7 @@ final class NotchController: NSObject {
             h.onReset = { [weak self] in self?.resetSize() }
             root.addSubview(h)
         }
+        for v in [blockHighlight, gutter, filePicker] as [NSView] { root.addSubview(v) }
 
         NotificationCenter.default.addObserver(self, selector: #selector(panelResignedKey),
                                                name: NSWindow.didResignKeyNotification, object: notchPanel)
@@ -317,7 +333,7 @@ final class NotchController: NSObject {
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         applyAppearance()
         if let saved, config.restoreTabs {
-            for dir in saved.directories { newTab(directory: dir) }
+            restoreTabs(saved)
             selectTab(saved.selected)
         } else {
             newTab(directory: nil)
@@ -363,6 +379,9 @@ final class NotchController: NSObject {
         refreshDetachButton()
         aiButton.toolTip = "\(AIProvider.named(config.ai.provider).askLabel) (⌘J)"
         aiOverlay.applyTheme(foreground: foreground, background: bg)
+        filePicker.applyTheme(foreground: foreground, background: bg)
+        blockHighlight.layer?.backgroundColor = foreground.withAlphaComponent(0.07).cgColor
+        scheduleBlocksRefresh()
         refreshMedia()
         tabBar.maxTabWidth = CGFloat(config.maxTabWidth)
         for s in sessions { style(s.view) }
@@ -381,7 +400,9 @@ final class NotchController: NSObject {
         terminal.caretColor = NSColor(hex: theme.cursor) ?? fg
         terminal.selectedTextBackgroundColor = NSColor(hex: theme.selection) ?? .selectedTextBackgroundColor
         terminal.optionAsMetaKey = config.optionAsMeta
-        terminal.font = resolvedFont()
+        // Solo se cambia: reimpostarlo fa ripartire il terminale, che dimentica i segni dei prompt.
+        let font = resolvedFont()
+        if terminal.font != font { terminal.font = font }
         terminal.setCursorStyle(cursorStyle())
     }
 
@@ -397,6 +418,7 @@ final class NotchController: NSObject {
     private func applyFontToAll() {
         let f = resolvedFont()
         for s in sessions { s.view.font = f }
+        scheduleBlocksRefresh()
     }
 
     private func cursorStyle() -> CursorStyle {
@@ -417,8 +439,19 @@ final class NotchController: NSObject {
         return current.cwd
     }
 
-    func newTab(directory: String?) {
-        let s = TerminalSession(frame: terminalFrame)
+    /// Apre una scheda. Senza `tmux` decide la configurazione: shell normale o nuova sessione tmux.
+    func newTab(directory: String?) { newTab(directory: directory, tmux: newTmuxTarget()) }
+
+    func newTab(directory: String?, tmux target: TmuxTarget?) {
+        let s = TerminalSession(frame: terminalFrame, scrollback: config.scrollback)
+        s.tmux = target
+        s.view.onContentChange = { [weak self, weak s] in
+            if let self, let s, self.sessions.indices.contains(self.selectedIndex), s === self.current { self.scheduleBlocksRefresh() }
+        }
+        s.view.setProcessOutputHandler { [weak view = s.view] in
+            DispatchQueue.main.async { view?.onContentChange?() }
+        }
+        s.onBlocksChange = { [weak self] _ in self?.scheduleBlocksRefresh() }
         style(s.view)
         s.view.isHidden = true
         s.onChange = { [weak self] _ in self?.refreshTabBar() }
@@ -442,9 +475,13 @@ final class NotchController: NSObject {
         if isOpen { panel.makeFirstResponder(current.view) }
         current.refreshDirectory()
         refreshTabBar()
+        selectedBlock = nil
+        closeFilePicker(refocus: false)
+        scheduleBlocksRefresh()
     }
 
-    func closeTab(at index: Int) {
+    /// `end`: chiude anche la sessione tmux (false se la shell è già finita o ci si è scollegati).
+    func closeTab(at index: Int, end: Bool = true) {
         guard sessions.indices.contains(index) else { return }
         if sessions.count == 1 {
             // Ultima scheda: si nasconde il pannello e la shell riparte pulita.
@@ -456,7 +493,7 @@ final class NotchController: NSObject {
         s.onExit = nil
         s.onChange = nil
         s.onActivityChange = nil
-        s.terminate()
+        if end { s.endShell(tmuxPath: config.tmux.path) } else { s.terminate() }
         s.view.removeFromSuperview()
         if selectedIndex >= sessions.count || index < selectedIndex { selectedIndex = max(0, selectedIndex - 1) }
         selectTab(selectedIndex)
@@ -493,6 +530,25 @@ final class NotchController: NSObject {
                 aiOverlay.input.sendAction(aiOverlay.input.action, to: aiOverlay.input.target)
             }
         case "close": closeAI()
+        case "block-prev": jumpBlock(previous: true)
+        case "block-next": jumpBlock(previous: false)
+        case "block-copy": copyBlockOutput()
+        case "picker":
+            toggleFilePicker()
+            filePicker.input.stringValue = text
+            filePicker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        case "dump":
+            // Stato leggibile dai test dal vivo.
+            let s = current
+            var lines = ["tmux=\(String(describing: s.tmux)) cwd=\(s.cwd) running=\(s.runningCommand ?? "-") selected=\(String(describing: selectedBlock)) rowH=\(s.view.caretFrame.height) caretY=\(s.view.caretFrame.minY) viewH=\(s.view.bounds.height) viewport=\(s.view.viewport) support=\(s.view.hasBlockSupport)"]
+            for b in s.blocks() {
+                let st = s.blockStatus[b.id].map { "\($0.exitCode) \($0.command)" } ?? "-"
+                lines.append("\(b) status=\(st) out=\(s.view.output(of: b).prefix(80).debugDescription)")
+            }
+            lines += s.view.debugRows()
+            lines.append("testo=" + s.recentOutput(lines: 30).debugDescription)
+            lines.append("gutter=\(gutter.items.map { "\($0.rows)" }) picker=\(!filePicker.isHidden)")
+            try? lines.joined(separator: "\n").write(toFile: text, atomically: true, encoding: .utf8)
         case "resize":
             // "dw,dh": simula un trascinamento dell'angolo e il rilascio.
             let parts = text.split(separator: ",").compactMap { Double($0) }
@@ -753,6 +809,8 @@ final class NotchController: NSObject {
     func explainAI() {
         if let text = current.selectedText {
             startExplain(title: "Spiegazione della selezione", request: AIPrompts.explainText(String(text.prefix(12_000)), aiContext))
+        } else if let b = selectedBlockValue() {
+            explainBlock(b)
         } else if let r = current.lastResult, !r.succeeded {
             explainFailure(r, in: current)
         } else {
@@ -766,7 +824,9 @@ final class NotchController: NSObject {
     /// Spiega l'ultimo comando fallito della scheda di `session` (anche dall'avviso nel notch).
     func explainFailure(_ result: CommandResult, in session: TerminalSession) {
         if let i = sessions.firstIndex(where: { $0 === session }) { selectTab(i) }
-        let output = session.recentOutput(lines: aiSettings.contextLines)
+        // Con i blocchi si manda solo l'output di quel comando, non quello che c'era intorno.
+        let output = session.output(of: result, lines: aiSettings.contextLines)
+            ?? session.recentOutput(lines: aiSettings.contextLines)
         let cmd = result.command.isEmpty ? "(sconosciuto)" : result.command
         startExplain(title: "Perché «\(String(cmd.prefix(60)))» non ha funzionato",
                      request: AIPrompts.explainFailure(command: cmd, exitCode: result.exitCode, output: output, aiContext))
@@ -861,7 +921,216 @@ final class NotchController: NSObject {
     /// Stato attuale delle schede, con le cartelle lette dal kernel.
     func savedTabs() -> SavedTabs {
         for s in sessions { s.refreshDirectory() }
-        return SavedTabs(directories: sessions.map(\.cwd), selected: selectedIndex)
+        let targets = sessions.map(\.tmux)
+        return SavedTabs(directories: sessions.map(\.cwd), selected: selectedIndex,
+                         tmux: targets.contains { $0 != nil } ? targets : nil)
+    }
+
+    /// Ricrea le schede salvate, ricollegando quelle che stavano in tmux.
+    private func restoreTabs(_ saved: SavedTabs) {
+        let bin = Tmux.binary(config.tmux.path)
+        var alive: [TmuxTarget] = []
+        if let bin, let targets = saved.tmux?.compactMap({ $0 }), !targets.isEmpty {
+            for socket in Set(targets.map(\.socket)) { alive += Tmux.sessions(bin, socket: socket).map(\.target) }
+        }
+        for (i, dir) in saved.directories.enumerated() {
+            if let t = saved.tmuxTarget(i), alive.contains(t) {
+                newTab(directory: dir, tmux: t)
+            } else {
+                newTab(directory: dir)
+            }
+        }
+    }
+
+    // MARK: - tmux
+
+    /// Sessione per una nuova scheda, o nil se le schede sono shell normali.
+    private func newTmuxTarget() -> TmuxTarget? {
+        guard config.tmux.enabled, let bin = Tmux.binary(config.tmux.path) else { return nil }
+        let used = sessions.compactMap(\.tmux).filter { $0.socket == Tmux.socket }.map(\.session)
+        let existing = Tmux.sessions(bin, socket: Tmux.socket).map(\.target.session)
+        return TmuxTarget(socket: Tmux.socket, session: Tmux.freeName(used: Set(used + existing)))
+    }
+
+    /// Sessioni tmux a cui ci si può collegare: quelle dell'utente e le nostre senza scheda.
+    func availableTmuxSessions() -> [Tmux.Session] {
+        guard let bin = Tmux.binary(config.tmux.path) else { return [] }
+        let open = sessions.compactMap(\.tmux)
+        return (Tmux.sessions(bin, socket: Tmux.socket) + Tmux.sessions(bin, socket: nil))
+            .filter { !open.contains($0.target) }
+    }
+
+    // MARK: - Blocchi dei comandi
+
+    /// Ridisegna le barrette, al massimo dieci volte al secondo.
+    private func scheduleBlocksRefresh() {
+        guard isOpen, !blocksRefreshPending else { return }
+        blocksRefreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.blocksRefreshPending = false
+            self?.refreshBlocks()
+        }
+    }
+
+    private func refreshBlocks() {
+        guard !sessions.isEmpty else { return }
+        let s = current
+        let rowH = s.view.caretFrame.height
+        guard isOpen, config.commandBlocks, rowH > 1 else {
+            gutter.items = []
+            blockHighlight.isHidden = true
+            return
+        }
+        let blocks = s.blocks()
+        let port = s.view.viewport
+        let theme = Themes.resolve(config).ansi
+        func ansi(_ i: Int) -> NSColor { theme.indices.contains(i) ? NSColor(hex: theme[i]) ?? foreground : foreground }
+        gutter.rowHeight = rowH
+        var highlight: Range<Int>?
+        gutter.items = blocks.enumerated().compactMap { i, b in
+            let status = s.blockStatus[b.id]
+            // L'ultimo è il prompt in attesa, a meno che il comando stia girando.
+            if i == blocks.count - 1, status == nil, s.runningCommand == nil { return nil }
+            let from = max(b.promptRow, port.top) - port.top, to = min(b.endRow, port.top + port.rows) - port.top
+            guard from < to else { return nil }
+            let chosen = b.id == selectedBlock
+            if chosen { highlight = from..<to }
+            var tip = ""
+            if let st = status {
+                tip = "\(st.command)\n" + (st.exitCode == 0 ? "✓ " : "✗ codice \(st.exitCode), ") + CommandResult.format(st.duration)
+            }
+            let color = status.map { $0.exitCode == 0 ? ansi(2) : ansi(1) } ?? foreground.withAlphaComponent(0.5)
+            return .init(id: b.id, rows: from..<to, color: color, selected: chosen, tip: tip)
+        }
+        blockHighlight.isHidden = highlight == nil
+        if let r = highlight {
+            let h = CGFloat(r.count) * rowH
+            blockHighlight.frame = NSRect(x: terminalFrame.minX - 2, y: terminalFrame.maxY - CGFloat(r.lowerBound) * rowH - h,
+                                          width: terminalFrame.width + 4, height: h)
+        }
+    }
+
+    private func selectedBlockValue() -> CommandBlock? {
+        guard let id = selectedBlock else { return nil }
+        return current.blocks().first { $0.id == id }
+    }
+
+    /// ⌘↑ / ⌘↓: comando precedente o successivo. In tmux si usa la sua cronologia.
+    private func jumpBlock(previous: Bool) {
+        if let target = current.tmux {
+            guard let bin = Tmux.binary(config.tmux.path) else { return }
+            DispatchQueue.global(qos: .userInitiated).async { Tmux.jump(bin, target, previous: previous) }
+            return
+        }
+        let done = Array(current.blocks().dropLast(current.runningCommand == nil ? 1 : 0))
+        guard !done.isEmpty else { return }
+        let now = done.firstIndex { $0.id == selectedBlock }
+        if !previous, now == nil || now == done.count - 1 {
+            selectedBlock = nil
+            current.view.scroll(toPosition: 1)
+        } else {
+            let b = done[previous ? max(0, (now ?? done.count) - 1) : now! + 1]
+            selectedBlock = b.id
+            let port = current.view.viewport
+            if b.promptRow < port.top || b.endRow > port.top + port.rows { current.view.scrollTo(row: b.promptRow) }
+        }
+        refreshBlocks()
+    }
+
+    /// ⌘⇧C: copia l'output del blocco scelto, o dell'ultimo comando che ne ha prodotto.
+    private func copyBlockOutput() {
+        guard let b = selectedBlockValue() ?? current.blocks().last(where: { $0.outputRow != nil }) else {
+            NSSound.beep()
+            return
+        }
+        copy(current.view.output(of: b))
+        selectedBlock = b.id
+        refreshBlocks()
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func explainBlock(_ b: CommandBlock) {
+        let output = current.view.output(of: b).components(separatedBy: "\n")
+            .suffix(aiSettings.contextLines).joined(separator: "\n")
+        if let st = current.blockStatus[b.id], st.exitCode != 0 {
+            explainFailure(CommandResult(command: st.command, exitCode: st.exitCode, duration: st.duration), in: current)
+        } else {
+            let text = [current.blockStatus[b.id].map { "$ " + $0.command }, output].compactMap { $0 }.joined(separator: "\n")
+            startExplain(title: "Spiegazione del comando",
+                         request: AIPrompts.explainText(String(text.suffix(12_000)), aiContext))
+        }
+    }
+
+    private func gutterClicked(_ id: Int, _ event: NSEvent) {
+        selectedBlock = id
+        refreshBlocks()
+        guard let b = selectedBlockValue() else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ enabled: Bool, _ action: @escaping () -> Void) {
+            let item = BlockMenuItem(title: title, run: action)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        // Gli hook riportano al massimo 120 caratteri: un comando tagliato non si ripropone.
+        let command = current.blockStatus[id]?.command ?? ""
+        let whole = !command.isEmpty && command.count < 120
+        add("Copia l'output", b.outputRow != nil) { [weak self] in
+            if let self { self.copy(self.current.view.output(of: b)) }
+        }
+        add("Copia il comando", whole) { [weak self] in self?.copy(command) }
+        add("Riscrivi il comando nel prompt", whole && current.runningCommand == nil) { [weak self] in
+            self?.insertCommand(command)
+        }
+        if config.ai.enabled {
+            menu.addItem(.separator())
+            add("Spiega con l'AI", true) { [weak self] in self?.explainBlock(b) }
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: gutter)
+    }
+
+    // MARK: - Selettore di file
+
+    private func toggleFilePicker() {
+        guard filePicker.isHidden else { closeFilePicker(); return }
+        current.refreshDirectory()
+        filePicker.isHidden = false
+        layoutFilePicker()
+        filePicker.open(at: current.cwd.isEmpty ? NSHomeDirectory() : current.cwd)
+        panel.makeFirstResponder(filePicker.input)
+    }
+
+    private func layoutFilePicker() {
+        let w = min(terminalFrame.width, 620), h = min(terminalFrame.height, 340)
+        filePicker.frame = NSRect(x: terminalFrame.midX - w / 2, y: terminalFrame.minY, width: w, height: h)
+    }
+
+    private func closeFilePicker(refocus: Bool = true) {
+        guard !filePicker.isHidden else { return }
+        filePicker.isHidden = true
+        if refocus, isOpen { panel.makeFirstResponder(current.view) }
+    }
+
+    private func insertPath(_ path: String) {
+        closeFilePicker()
+        current.view.send(txt: Self.shellEscape(FileFinder.insertion(path: path, cwd: current.cwd)) + " ")
+    }
+
+    /// Tasti con il selettore aperto: le modifiche del testo vanno al suo campo.
+    private func handlePickerKey(_ mods: NSEvent.ModifierFlags, _ code: Int) -> Bool {
+        guard mods.contains(.command) else { return false }
+        let edits: [Int: String] = [kVK_ANSI_C: "copy:", kVK_ANSI_V: "paste:", kVK_ANSI_X: "cut:",
+                                    kVK_ANSI_A: "selectAll:", kVK_ANSI_Z: "undo:"]
+        if let sel = edits[code] {
+            NSApp.sendAction(Selector(sel), to: nil, from: nil)
+        } else if code == kVK_ANSI_O || code == kVK_ANSI_W {
+            closeFilePicker()
+        }
+        return true
     }
 
     func saveTabs() {
@@ -911,11 +1180,19 @@ final class NotchController: NSObject {
 
     private func sessionExited(_ s: TerminalSession) {
         guard let index = sessions.firstIndex(where: { $0 === s }) else { return }
+        if s.tmuxFailed {
+            // tmux non parte: niente tentativi a ripetizione, si apre una shell normale.
+            s.tmux = nil
+            s.view.resetToInitialState()
+            s.start(config: config, directory: s.cwd)
+            return
+        }
         if sessions.count > 1 {
-            closeTab(at: index)
+            closeTab(at: index, end: false)
             return
         }
         // Ultima scheda: la shell riparte sempre, così il pannello non resta "morto".
+        if s.tmux != nil { s.tmux = newTmuxTarget() }
         s.view.resetToInitialState()
         s.start(config: config, directory: nil)
         if !config.restartShellOnExit { close() }
@@ -930,9 +1207,10 @@ final class NotchController: NSObject {
                 guard let self else { return }
                 session.onExit = { [weak self] in self?.sessionExited($0) }
                 session.view.resetToInitialState()
+                session.tmux = self.newTmuxTarget()
                 session.start(config: self.config, directory: nil)
             }
-            s.terminate()
+            s.endShell(tmuxPath: config.tmux.path)
         } else {
             s.view.resetToInitialState()
             s.start(config: config, directory: nil)
@@ -1008,6 +1286,9 @@ final class NotchController: NSObject {
                                width: bodyW - 2 * pad,
                                height: bodyH - headerH - bottom - 6)
         statusBar.isHidden = !showStatus
+        gutter.frame = NSRect(x: terminalFrame.minX - 11, y: terminalFrame.minY, width: 10, height: terminalFrame.height)
+        layoutFilePicker()
+        scheduleBlocksRefresh()
         statusBar.frame = NSRect(x: ear + pad, y: statusY, width: bodyW - 2 * pad, height: Self.statusBarHeight)
         for s in sessions { s.view.frame = terminalFrame }
 
@@ -1210,7 +1491,7 @@ final class NotchController: NSObject {
         isOpen ? close() : open()
     }
 
-    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView, statusBar] }
+    private var fadingViews: [NSView] { [current.view, tabBar, newTabButton, aiButton, detachButton, mediaView, statusBar, gutter] }
 
     // MARK: - Musica
 
@@ -1240,6 +1521,7 @@ final class NotchController: NSObject {
         onWillOpen?()
         isOpen = true
         startStats()
+        scheduleBlocksRefresh()
         if config.detached {
             // Finestra macOS: si mostra come una finestra normale (con l'animazione di sistema).
             layoutForCurrentScreen()
@@ -1284,6 +1566,7 @@ final class NotchController: NSObject {
         guard isOpen else { return }
         isOpen = false
         stopStats()
+        closeFilePicker(refocus: false)
         if aiShown { closeAI(refocus: false) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         if config.detached {
@@ -1353,6 +1636,22 @@ final class NotchController: NSObject {
         let mods = e.modifierFlags.intersection([.command, .control, .option, .shift])
         let code = Int(e.keyCode)
 
+        if !filePicker.isHidden {
+            if (panel.firstResponder as? NSTextView)?.delegate === filePicker.input { return handlePickerKey(mods, code) }
+            closeFilePicker(refocus: false)   // si è cliccato altrove: il tasto va dove deve
+        }
+        if code == kVK_ANSI_O, mods == [.command] { toggleFilePicker(); return true }
+        if mods == [.command], code == kVK_UpArrow || code == kVK_DownArrow {
+            jumpBlock(previous: code == kVK_UpArrow)
+            return true
+        }
+        if code == kVK_ANSI_C, mods == [.command, .shift] { copyBlockOutput(); return true }
+        // Scrivendo si torna al prompt: il blocco non è più scelto (Esc fa solo questo).
+        if selectedBlock != nil, !mods.contains(.command) {
+            selectedBlock = nil
+            scheduleBlocksRefresh()
+            if code == kVK_Escape { return true }
+        }
         // Esc chiude l'assistente (se è aperto); altrimenti arriva al terminale.
         if code == kVK_Escape, mods.isEmpty, aiShown { closeAI(); return true }
         // ⌘I: comando dal linguaggio naturale. ⌘⇧E: spiega selezione o ultimo errore.
